@@ -110,6 +110,9 @@ def build(config_path=None, start_router: bool = True) -> Components:
     from .web_import import WebImporter
 
     library = Library(config_path)
+    # Language must be chosen before any UI text is created (changing it needs a restart).
+    from . import i18n
+    i18n.init(library.settings.language)
     router = PipeWireRouter()
     engine = AudioEngine(library)
 
@@ -272,8 +275,9 @@ def launch(app: QApplication, *, uri: str | None = None, minimized: bool = False
 
 def main() -> int:
     app = QApplication(sys.argv)
-    app.setApplicationName("Soundboard")
-    app.setApplicationDisplayName("Soundboard")
+    from . import APP_NAME
+    app.setApplicationName(APP_NAME)
+    app.setApplicationDisplayName(APP_NAME)
     app.setDesktopFileName(APP_ID)  # Wayland app_id -> matches soundboard.desktop (taskbar icon)
 
     uri, minimized = parse_args(app.arguments()[1:])

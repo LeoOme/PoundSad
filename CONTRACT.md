@@ -254,3 +254,11 @@ preview, "Ripristina originale", "Esporta…", Salva/Annulla. Entry points: deta
 ### Tray/autostart (Agent T): `soundboard/tray.py`, `soundboard/autostart.py`
 XDG autostart file `~/.config/autostart/soundboard.desktop` (Exec with `--minimized`); tray icon with
 menu; close-to-tray; Settings card "Avvio".
+
+## Step 4 — English UI, app name "PoundSad"
+
+- `soundboard/__init__.py`: `APP_NAME = "PoundSad"` (user-visible name). Internal ids unchanged.
+- `soundboard/i18n.py`: `tr(english_text, **placeholders)`. Source strings are ENGLISH; Italian lives
+  in `soundboard/locales/it/<area>.json` (flat `{"English": "Italiano"}`; one file per area).
+  `Settings.language`: "auto" | "it" | "en", applied at startup by `i18n.init()` in `build()`;
+  env `SOUNDBOARD_LANG` overrides (tests pin "it"). Never call `tr()` at import time.

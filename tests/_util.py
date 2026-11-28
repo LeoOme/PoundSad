@@ -14,6 +14,8 @@ import time
 import wave
 
 PROJECT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+# Tests check Italian UI/error texts unless a test sets SOUNDBOARD_LANG itself.
+os.environ.setdefault("SOUNDBOARD_LANG", "it")
 if PROJECT not in sys.path:
     sys.path.insert(0, PROJECT)
 

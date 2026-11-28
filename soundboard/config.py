@@ -39,6 +39,7 @@ _ENUM_FIELDS = {
     "view_mode": VIEW_MODES,
     "other_sounds_policy": OTHER_SOUNDS_POLICIES,
     "same_sound_policy": SAME_SOUND_POLICIES,
+    "language": ("auto", "it", "en"),
 }
 _BOOL_FIELDS = ("monitor_enabled", "mic_enabled", "hotkeys_enabled", "start_minimized", "close_to_tray",
                 "tray_notice_shown")
@@ -92,6 +93,7 @@ class Settings:
     hotkey_stop_all: str | None = None   # global hotkey for "Ferma tutto"
     start_minimized: bool = True         # when started at login: only the tray icon, no window
     close_to_tray: bool = True           # closing the window keeps the app (and hotkeys) running
+    language: str = "auto"               # "auto" (desktop locale) | "it" | "en"; applied at restart
     tray_notice_shown: bool = False      # the one-time "still running in the tray" notification was shown
 
 
