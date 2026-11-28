@@ -1,4 +1,4 @@
-"""PipeWire routing for "mic injection" (Soundpad-style, no virtual microphone).
+"""PipeWire routing for "mic injection" (sounds mixed into the real microphone, no virtual microphone).
 
 How it works
 ------------

@@ -2,7 +2,7 @@
 
 # PoundSad
 
-**A low-latency soundboard for Linux that plays sounds into your microphone, like Soundpad on Windows, without a virtual microphone.**
+**A low-latency soundboard for Linux that plays sounds into your microphone, without a virtual microphone.**
 
 [🇬🇧 English](#english) · [🇮🇹 Italiano](#italiano)
 
@@ -38,7 +38,7 @@ PoundSad is a PySide6 desktop app for PipeWire. Your friends on Discord hear the
 - **Hear myself:** choose the output device, with separate volumes for you and for the microphone.
 - **Global shortcuts** through KDE's KGlobalAccel: play and stop per sound, and *Stop all*. They work while a game or another window has focus. Keys already used by KDE or another app are refused, never stolen.
 - **Non-destructive audio editor:** waveform with zoom, trim handles, fade in/out, gain, normalize, a preview that plays only in your headphones (never into the mic), and export to mp3 / ogg / opus / wav / flac / m4a. The original file is never modified.
-- **Web import:** the *"Add to Soundpad"* buttons on sites like [uwupad.me](https://uwupad.me) open `soundpad://` links, which PoundSad handles. You can also drag a link to an audio file from your browser into the window. Downloads go to a folder you choose.
+- **Web import:** the add buttons on sites like [uwupad.me](https://uwupad.me) open `soundpad://` links, which PoundSad handles. You can also drag a link to an audio file from your browser into the window. Downloads go to a folder you choose.
 - **Tray icon**, close to tray, and optional start at login (minimized to the tray).
 - **Single instance:** opening a link or launching the app again brings the running window forward.
 - **English and Italian UI.** It follows your desktop language, or you can pick one in Settings.
@@ -157,7 +157,7 @@ Choose **Edit audio…** in the detail panel or the right-click menu.
 
 #### Importing from the web
 
-Run `./install.sh` once. On a site like [uwupad.me](https://uwupad.me), click **Add to Soundpad**. Your browser asks whether to open the link with PoundSad. The sound is downloaded, added and selected. You can also drag a link to an audio file from the browser into the window.
+Run `./install.sh` once. On a site like [uwupad.me](https://uwupad.me), click the button that adds a sound (it opens a `soundpad://` link). Your browser asks whether to open the link with PoundSad. The sound is downloaded, added and selected. You can also drag a link to an audio file from the browser into the window.
 
 Downloads go to `~/Music/soundboard` by default (your XDG music folder). You can change this in Settings → Downloads. Only http/https URLs are downloaded, up to 100 MB, without overwriting existing files.
 
@@ -171,7 +171,7 @@ Closing the window keeps PoundSad running in the tray (configurable), so shortcu
 
 ### How mic injection works
 
-Soundpad on Windows injects sounds into the microphone stream. PoundSad does the equivalent with the PipeWire graph:
+PoundSad injects sounds into the microphone stream using the PipeWire graph:
 
 1. At startup it creates an internal null sink, `soundboard_inject` (`pactl load-module module-null-sink`). Every sound is played twice: once to your monitor device, and once into this sink.
 2. It watches the graph with a long-running `pw-dump -m`.
@@ -287,7 +287,7 @@ Issues and pull requests are welcome. Please keep the dependencies to the standa
 
 ### Disclaimer
 
-PoundSad is an independent project. It is not affiliated with or endorsed by Soundpad, Voicemod, uwupad or any other product or site mentioned here. `soundpad://` "Add to Soundpad" links are supported only for compatibility with sites that offer them.
+PoundSad is an independent project. It is not affiliated with or endorsed by any product or site mentioned here. `soundpad://` links are supported only for compatibility with sites that offer them.
 
 [↑ Back to top](#top)
 
@@ -297,7 +297,7 @@ PoundSad is an independent project. It is not affiliated with or endorsed by Sou
 
 ## 🇮🇹 Italiano
 
-**Una soundboard a bassa latenza per Linux che riproduce i suoni nel microfono, come Soundpad su Windows, senza microfono virtuale.**
+**Una soundboard a bassa latenza per Linux che riproduce i suoni nel microfono, senza microfono virtuale.**
 
 PoundSad è un'app desktop PySide6 per PipeWire. I tuoi amici su Discord sentono i suoni mescolati alla tua voce. Tieni i filtri del microfono (per esempio Easy Effects) e non devi cambiare nessuna impostazione nelle app vocali.
 
@@ -323,7 +323,7 @@ Le schermate sono [in cima alla pagina](#top) e nella [sezione inglese](#english
 - **Ascoltami:** scegli il dispositivo di uscita, con volumi separati per te e per il microfono.
 - **Scorciatoie globali** tramite KGlobalAccel di KDE: riproduci e ferma per ogni suono, più *Ferma tutto*. Funzionano anche mentre un gioco o un'altra finestra è in primo piano. I tasti già usati da KDE o da altre app vengono rifiutati, mai rubati.
 - **Editor audio non distruttivo:** forma d'onda con zoom, maniglie di taglio, dissolvenza in entrata e in uscita, amplificazione, normalizzazione, anteprima solo in cuffia (mai nel microfono) ed esportazione in mp3 / ogg / opus / wav / flac / m4a. Il file originale non viene mai modificato.
-- **Importazione dal web:** i pulsanti *"Aggiungi a Soundpad"* di siti come [uwupad.me](https://uwupad.me) aprono link `soundpad://`, che PoundSad gestisce. Puoi anche trascinare nella finestra un link a un file audio dal browser. I download finiscono in una cartella a tua scelta.
+- **Importazione dal web:** i pulsanti per aggiungere i suoni di siti come [uwupad.me](https://uwupad.me) aprono link `soundpad://`, che PoundSad gestisce. Puoi anche trascinare nella finestra un link a un file audio dal browser. I download finiscono in una cartella a tua scelta.
 - **Icona nell'area di notifica**, chiusura nell'area di notifica e avvio all'accesso facoltativo (ridotto a icona).
 - **Istanza singola:** aprendo un link o rilanciando l'app, la finestra già aperta torna in primo piano.
 - **Interfaccia in italiano e in inglese.** Segue la lingua del desktop, oppure puoi sceglierla nelle Impostazioni.
@@ -442,7 +442,7 @@ Scegli **Modifica audio…** nel pannello dei dettagli o nel menu del clic destr
 
 #### Importare dal web
 
-Lancia `./install.sh` una volta. Su un sito come [uwupad.me](https://uwupad.me) clicca **Aggiungi a Soundpad**. Il browser chiede se aprire il link con PoundSad. Il suono viene scaricato, aggiunto e selezionato. Puoi anche trascinare nella finestra un link a un file audio dal browser.
+Lancia `./install.sh` una volta. Su un sito come [uwupad.me](https://uwupad.me) clicca il pulsante che aggiunge un suono (apre un link `soundpad://`). Il browser chiede se aprire il link con PoundSad. Il suono viene scaricato, aggiunto e selezionato. Puoi anche trascinare nella finestra un link a un file audio dal browser.
 
 I download finiscono in `~/Musica/soundboard` (la cartella Musica XDG). Puoi cambiarla in Impostazioni → Download. Vengono scaricati solo URL http/https, fino a 100 MB, senza sovrascrivere i file esistenti.
 
@@ -456,7 +456,7 @@ Chiudendo la finestra PoundSad resta attivo nell'area di notifica (configurabile
 
 ### Come funziona l'iniezione nel microfono
 
-Su Windows, Soundpad inserisce i suoni nel flusso del microfono. PoundSad fa l'equivalente con il grafo di PipeWire:
+PoundSad inserisce i suoni nel flusso del microfono usando il grafo di PipeWire:
 
 1. All'avvio crea un sink nullo interno, `soundboard_inject` (`pactl load-module module-null-sink`). Ogni suono viene riprodotto due volte: una sul tuo dispositivo di ascolto e una in questo sink.
 2. Osserva il grafo con un `pw-dump -m` sempre attivo.
@@ -572,6 +572,6 @@ Segnalazioni e pull request sono benvenute. Per favore limita le dipendenze alla
 
 ### Avvertenze
 
-PoundSad è un progetto indipendente. Non è affiliato né approvato da Soundpad, Voicemod, uwupad o da altri prodotti o siti citati qui. I link `soundpad://` "Aggiungi a Soundpad" sono supportati solo per compatibilità con i siti che li offrono.
+PoundSad è un progetto indipendente. Non è affiliato né approvato da alcun prodotto o sito citato qui. I link `soundpad://` sono supportati solo per compatibilità con i siti che li offrono.
 
 [↑ Torna su](#top)

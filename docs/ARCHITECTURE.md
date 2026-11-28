@@ -193,7 +193,8 @@ the editor preview.
 
 ## PipeWire routing (`pipewire_router.py`)
 
-The goal is Soundpad-like injection without a virtual microphone for the user to select.
+The goal is to inject sounds into the real microphone stream, without a virtual microphone for
+the user to select.
 
 1. **Internal sink.** `pactl load-module module-null-sink sink_name=soundboard_inject` (stereo,
    48 kHz, float32), marked with the property `soundboard.inject=<pid>`. A marked sink whose

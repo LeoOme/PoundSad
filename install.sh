@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Adds PoundSad to the KDE application menu (user-local, no root needed) and registers it
-# as the handler for soundpad:// links ("Add to Soundpad" on sites like uwupad.me).
+# as the handler for soundpad:// links (opened by the add buttons on sites like uwupad.me).
 # To undo the link handler: remove the x-scheme-handler/soundpad line from ~/.config/mimeapps.list.
 # Start at login is NOT enabled here (Settings -> Startup in the app); if it already is, its
 # autostart entry is rewritten so it points at this folder.
@@ -22,8 +22,8 @@ Path=$here
 Icon=soundboard
 Terminal=false
 Categories=AudioVideo;Audio;
-Keywords=sound;soundboard;sounds;microphone;soundpad;suoni;microfono;
-Keywords[it]=soundboard;suoni;suono;microfono;soundpad;
+Keywords=sound;soundboard;sounds;microphone;suoni;microfono;
+Keywords[it]=soundboard;suoni;suono;microfono;
 MimeType=x-scheme-handler/soundpad;
 StartupWMClass=soundboard
 DESKTOP

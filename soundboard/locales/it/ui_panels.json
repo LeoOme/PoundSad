@@ -86,7 +86,7 @@
   "Select a sound to change its icon, volume and play mode.": "Seleziona un suono per modificarne icona, volume e modalità di riproduzione.",
   "Settings": "Impostazioni",
   "Shortcuts": "Scorciatoie",
-  "Sounds added with “Add to Soundpad” on sites like uwupad.me, or by dragging a link to an audio file into the window, are downloaded to this folder and added to the library.": "I suoni aggiunti con «Aggiungi a Soundpad» su siti come uwupad.me, o trascinando nella finestra un link a un file audio, vengono scaricati in questa cartella e aggiunti alla libreria.",
+  "Sounds added from sites like uwupad.me (soundpad:// links), or by dragging a link to an audio file into the window, are downloaded to this folder and added to the library.": "I suoni aggiunti da siti come uwupad.me (link soundpad://), o trascinando nella finestra un link a un file audio, vengono scaricati in questa cartella e aggiunti alla libreria.",
   "Source: {source}": "Sorgente: {source}",
   "Start at login": "Avvia all'accesso",
   "Start the soundboard when you log in": "Avvia la soundboard quando accedi al computer",

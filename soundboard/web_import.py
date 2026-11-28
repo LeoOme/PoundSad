@@ -1,6 +1,6 @@
 """Import sounds from the web: ``soundpad://sound/url/<url>`` links and plain http(s) URLs.
 
-Sites such as uwupad.me offer an "Aggiungi a Soundpad" button that ends in a
+Sites such as uwupad.me offer an add button that ends in a
 ``soundpad://sound/url/<http(s) url>`` link. The inner URL is downloaded into the download
 folder (``config.effective_download_dir``) and added to the library.
 
