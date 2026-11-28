@@ -53,7 +53,18 @@ def _owner_is_other_live_process(value) -> bool:
     pid = _as_int(value)
     if pid is None or pid <= 1 or pid == os.getpid():
         return False  # no usable PID, or ours
-    return os.path.exists(f"/proc/{pid}")
+    if not os.path.exists(f"/proc/{pid}"):
+        return False
+    # The PID may have been reused by an unrelated process after a crash: only a process that
+    # looks like a soundboard instance counts. On read errors, assume it is alive (safe side).
+    try:
+        with open(f"/proc/{pid}/cmdline", "rb") as f:
+            cmdline = f.read()
+    except FileNotFoundError:
+        return False  # exited meanwhile
+    except OSError:
+        return True
+    return b"soundboard" in cmdline.lower()
 
 _SOURCE_CLASSES = ("Audio/Source", "Audio/Source/Virtual")
 _STREAM_INPUT_CLASS = "Stream/Input/Audio"
@@ -66,6 +77,9 @@ _MAX_SINK_FAILURES = 5
 _MAX_LINK_FAILURES = 3
 _PENDING_TIMEOUT_S = 3.0
 _SINK_APPEAR_TIMEOUT_S = 10.0  # a loaded null sink whose node never shows up in pw-dump is unloaded
+_DEFAULT_RESTORE_MAX = 3         # restores of the default output when it becomes our sink...
+_DEFAULT_RESTORE_WINDOW_S = 60.0  # ...per this many seconds (never fight WirePlumber in a loop)
+_DEFAULT_RESTORE_GAP_S = 2.0     # minimum time between two restores (metadata update in flight)
 
 
 def _c_locale_env() -> dict[str, str]:
@@ -104,6 +118,19 @@ def _as_int(value) -> int | None:
         return None
 
 
+def _metadata_name(value) -> str | None:
+    """``{"name": "..."}`` metadata value (an object, or its JSON text) -> the name."""
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except ValueError:
+            return value or None
+    if isinstance(value, dict):
+        name = value.get("name")
+        return str(name) if name else None
+    return None
+
+
 class PipeWireRouter(QObject):
     sources_changed = Signal()         # available microphones changed
     clients_changed = Signal()         # set of injected recording apps changed
@@ -136,6 +163,13 @@ class PipeWireRouter(QObject):
         self._sink_seen_once = False
         self._prev_default_sink: str | None = None
         self._sink_ready = False
+
+        # Default output, from the "default" Metadata object of the pw-dump stream
+        self._default_meta_id: int | None = None
+        self._default_sink_name: str | None = None
+        self._default_restores: list[float] = []   # monotonic times of recent restore attempts
+        self._default_retry_scheduled = False
+        self._default_warned = False   # one warning per "our sink is the default" episode
 
         # Injection state
         self._target: str | None = None
@@ -344,6 +378,8 @@ class PipeWireRouter(QObject):
                     self._nodes.clear()
                     self._ports.clear()
                     self._links.clear()
+                    self._default_meta_id = None
+                    self._default_sink_name = None
                     self._have_snapshot = True
                     self._mon_failures = 0
                 self._apply_batch(batch)
@@ -363,10 +399,16 @@ class PipeWireRouter(QObject):
                 self._nodes.pop(oid, None)
                 self._ports.pop(oid, None)
                 self._links.pop(oid, None)
+                if oid == self._default_meta_id:
+                    self._default_meta_id = None
+                    self._default_sink_name = None
+                continue
+            otype = obj.get("type", "")
+            if otype.endswith(":Metadata"):
+                self._apply_metadata(oid, obj)
                 continue
             if not isinstance(info, dict):
                 continue
-            otype = obj.get("type", "")
             if otype.endswith(":Node"):
                 props = info.get("props")
                 if isinstance(props, dict):
@@ -390,6 +432,32 @@ class PipeWireRouter(QObject):
                              ("output-node-id", "output-port-id", "input-node-id", "input-port-id"))
                 if all(v is not None for v in vals):
                     self._links[oid] = vals  # type: ignore[assignment]
+
+    def _apply_metadata(self, oid: int, obj: dict) -> None:
+        """Track ``default.audio.sink`` of the "default" metadata (updates carry only changed keys)."""
+        props = obj.get("props")
+        name = props.get("metadata.name") if isinstance(props, dict) else None
+        if name is not None and name != "default":
+            if oid == self._default_meta_id:
+                self._default_meta_id = None
+                self._default_sink_name = None
+            return
+        if name is None and oid != self._default_meta_id:
+            return
+        self._default_meta_id = oid
+        entries = obj.get("metadata")
+        if not isinstance(entries, list):
+            return
+        for entry in entries:
+            if not isinstance(entry, dict) or _as_int(entry.get("subject")) not in (0, None):
+                continue
+            key = entry.get("key")
+            if key is None:  # all keys of the subject removed
+                self._default_sink_name = None
+            elif key == "default.audio.sink":
+                self._default_sink_name = _metadata_name(entry.get("value"))
+        if self._default_sink_name and self._default_sink_name != INJECT_SINK_NAME:
+            self._prev_default_sink = self._default_sink_name
 
     # ----------------------------------------------------------- the model
     def _find_sink(self) -> int | None:
@@ -505,9 +573,17 @@ class PipeWireRouter(QObject):
         if sink_id is None:
             self._ensure_sink(now)
 
+        # Our sink as the default output would get the desktop's audio (games, browser...) and
+        # send it into the recording apps: restore another output, and inject nothing meanwhile.
+        sink_is_default = sink_id is not None and self._default_sink_name == INJECT_SINK_NAME
+        if sink_is_default:
+            self._handle_default_is_ours(now)
+        else:
+            self._default_warned = False
+
         # Desired injection links.
         desired: set[tuple[int, int]] = set()
-        target = self._find_target() if ready else None
+        target = self._find_target() if ready and not sink_is_default else None
         if target is not None:
             streams = {lk[2] for lk in self._links.values() if lk[0] == target}
             for sid in streams:
@@ -701,6 +777,53 @@ class PipeWireRouter(QObject):
         # WirePlumber may pick the new sink as default: restore the previous one.
         QTimer.singleShot(400, self, self._check_default_sink)
         QTimer.singleShot(2000, self, self._check_default_sink)
+
+    def _other_output_sink(self) -> str | None:
+        """Name of the output to restore as default: the previous one if it still exists,
+        else the one with the highest priority.session. None if our sink is the only one."""
+        candidates = []
+        for nid, props in self._nodes.items():
+            name = props.get("node.name")
+            if props.get("media.class") != "Audio/Sink" or not name or name == INJECT_SINK_NAME:
+                continue
+            if _has_owner_marker(props.get(_OWNER_PROP)):
+                continue
+            candidates.append((-(_as_int(props.get("priority.session")) or 0), nid, str(name)))
+        if not candidates:
+            return None
+        names = {c[2] for c in candidates}
+        if self._prev_default_sink in names:
+            return self._prev_default_sink
+        return min(candidates)[2]
+
+    def _handle_default_is_ours(self, now: float) -> None:
+        other = self._other_output_sink()
+        if other is not None:
+            recent = [t for t in self._default_restores if now - t < _DEFAULT_RESTORE_WINDOW_S]
+            self._default_restores = recent
+            if len(recent) >= _DEFAULT_RESTORE_MAX:
+                wait = _DEFAULT_RESTORE_WINDOW_S - (now - recent[0])
+            else:
+                wait = (recent[-1] + _DEFAULT_RESTORE_GAP_S - now) if recent else 0.0
+            if wait <= 0:
+                recent.append(now)
+                self._run_async(["pactl", "set-default-sink", other], None, 2000)
+                return
+            if not self._default_retry_scheduled:
+                # Rate limited (or the last attempt is still settling): check again later.
+                self._default_retry_scheduled = True
+                QTimer.singleShot(int(wait * 1000) + 50, self, self._default_retry)
+            if len(recent) < _DEFAULT_RESTORE_MAX:
+                return  # a restore is under way: no warning yet
+        if self._target and not self._default_warned:
+            self._default_warned = True
+            self.error.emit(tr("No audio output is available: sounds aren't being sent into the "
+                               "microphone until one is connected."))
+
+    def _default_retry(self) -> None:
+        self._default_retry_scheduled = False
+        if not self._shut and not self._reconcile_timer.isActive():
+            self._reconcile_timer.start()
 
     def _check_default_sink(self) -> None:
         prev = self._prev_default_sink
