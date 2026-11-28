@@ -1,0 +1,492 @@
+"""Persistent sound library and settings.
+
+Storage: ``$XDG_CONFIG_HOME/soundboard/config.json`` (default ``~/.config/soundboard``).
+Writes are atomic (temporary file + ``os.replace``) and debounced, so dragging a volume
+slider does not hammer the disk; pending changes are flushed on
+``QCoreApplication.aboutToQuit`` (or call :meth:`Library.flush`).
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import json
+import os
+import time
+import uuid
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from PySide6.QtCore import QCoreApplication, QObject, QSize, QTimer, Signal
+from PySide6.QtGui import QImage, QImageReader
+
+SUPPORTED_AUDIO_EXTS = {".mp3", ".wav", ".ogg", ".oga", ".opus", ".flac", ".m4a", ".aac", ".webm",
+                        ".wma", ".aiff", ".aif", ".mka", ".ac3"}
+# Videos are accepted too: only their audio track is decoded and played.
+SUPPORTED_VIDEO_EXTS = {".mp4", ".mkv", ".mov", ".avi", ".m4v", ".flv", ".wmv", ".3gp", ".ts",
+                        ".mts", ".m2ts", ".mpg", ".mpeg", ".ogv", ".webm"}
+SUPPORTED_MEDIA_EXTS = SUPPORTED_AUDIO_EXTS | SUPPORTED_VIDEO_EXTS
+SUPPORTED_IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".svg"}
+
+ICON_MAX_SIZE = 256
+CONFIG_VERSION = 1
+SAVE_DELAY_MS = 300
+
+VIEW_MODES = ("grid", "list")
+OTHER_SOUNDS_POLICIES = ("overlap", "stop")
+SAME_SOUND_POLICIES = ("overlap", "restart", "stop")
+
+_ENUM_FIELDS = {
+    "view_mode": VIEW_MODES,
+    "other_sounds_policy": OTHER_SOUNDS_POLICIES,
+    "same_sound_policy": SAME_SOUND_POLICIES,
+}
+_BOOL_FIELDS = ("monitor_enabled", "mic_enabled")
+_VOLUME_FIELDS = ("monitor_volume", "mic_volume")
+_OPT_STR_FIELDS = ("monitor_device", "mic_source", "window_geometry", "download_dir")
+DOWNLOAD_SUBDIR = "soundboard"
+
+
+@dataclass
+class Sound:
+    id: str                    # uuid4 hex
+    name: str
+    path: str                  # absolute path of the audio file
+    icon: str | None = None    # absolute path of stored PNG icon; None -> letter tile
+    volume: float = 1.0        # per-sound gain 0.0..1.0
+    # Per-sound overrides. None = follow the global Settings.
+    play_mode: str | None = None     # None | "overlap" | "restart" | "stop" (overrides same_sound_policy)
+    stop_others: bool | None = None  # None | True | False (overrides other_sounds_policy)
+    loop: bool = False               # repeat seamlessly until stopped
+
+
+@dataclass
+class Settings:
+    view_mode: str = "grid"              # "grid" | "list"
+    other_sounds_policy: str = "overlap" # "overlap" | "stop"
+    same_sound_policy: str = "restart"   # "overlap" | "restart" | "stop" (toggle)
+    monitor_enabled: bool = True
+    monitor_device: str | None = None    # QAudioDevice.id() decoded; None = system default
+    monitor_volume: float = 0.8
+    mic_enabled: bool = False
+    mic_source: str | None = None        # PipeWire node.name of a source
+    mic_volume: float = 0.8
+    window_geometry: str | None = None   # base64 of QMainWindow.saveGeometry()
+    download_dir: str | None = None      # web downloads; None = <Music folder>/Soundboard
+
+
+def config_dir() -> Path:
+    base = os.environ.get("XDG_CONFIG_HOME") or ""
+    root = Path(base) if base and os.path.isabs(base) else Path.home() / ".config"
+    return root / "soundboard"
+
+
+def default_download_dir() -> Path:
+    """``<XDG music dir>/soundboard`` (e.g. ``~/Musica/soundboard``). Not created here."""
+    from PySide6.QtCore import QStandardPaths
+    music = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.MusicLocation)
+    base = Path(music) if music and os.path.isabs(music) else Path.home() / "Music"
+    return base / DOWNLOAD_SUBDIR
+
+
+def effective_download_dir(settings) -> Path:
+    """Folder where sounds downloaded from the web are saved (created by the caller when needed)."""
+    d = getattr(settings, "download_dir", None)
+    if isinstance(d, str) and d.strip():
+        p = Path(os.path.expanduser(d.strip()))
+        if p.is_absolute():
+            return p
+    return default_download_dir()
+
+
+def _clamp_volume(value, default: float) -> float:
+    try:
+        v = float(value)
+    except (TypeError, ValueError):
+        return default
+    if v != v:  # NaN
+        return default
+    return min(1.0, max(0.0, v))
+
+
+def _coerce_setting(name: str, value, *, strict: bool):
+    """Validate/coerce one settings value. strict=True raises ValueError, else returns default."""
+    default = getattr(Settings(), name)
+    if name in _ENUM_FIELDS:
+        if value in _ENUM_FIELDS[name]:
+            return value
+        if strict:
+            raise ValueError(f"Valore non valido per {name}: {value!r} "
+                             f"(ammessi: {', '.join(_ENUM_FIELDS[name])})")
+        return default
+    if name in _BOOL_FIELDS:
+        if isinstance(value, bool):
+            return value
+        if strict:
+            raise ValueError(f"Valore non valido per {name}: {value!r} (atteso booleano)")
+        return default
+    if name in _VOLUME_FIELDS:
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            if strict:
+                raise ValueError(f"Valore non valido per {name}: {value!r} (atteso numero 0..1)")
+            return default
+        return _clamp_volume(value, default)
+    if name == "download_dir" and isinstance(value, str) and value.strip():
+        expanded = os.path.expanduser(value.strip())
+        if os.path.isabs(expanded):
+            return os.path.normpath(expanded)
+        if strict:
+            raise ValueError(f"La cartella dei download deve essere un percorso assoluto: {value!r}")
+        return default
+    if name in _OPT_STR_FIELDS:
+        if value is None or isinstance(value, str):
+            return value if value != "" else None
+        if strict:
+            raise ValueError(f"Valore non valido per {name}: {value!r} (attesa stringa o None)")
+        return default
+    raise ValueError(f"Impostazione sconosciuta: {name}")
+
+
+_SETTINGS_FIELDS = tuple(f.name for f in dataclasses.fields(Settings))
+
+
+class Library(QObject):
+    """Ordered sound library + settings with JSON persistence."""
+
+    sounds_changed = Signal()            # add/remove/update/reorder
+    settings_changed = Signal()
+
+    def __init__(self, path: Path | None = None, parent=None):
+        """``path`` is the config directory (default: XDG config dir). A path ending in
+        ``.json`` is accepted too and used as the config file itself."""
+        super().__init__(parent)
+        p = Path(path) if path is not None else config_dir()
+        if p.suffix.lower() == ".json":
+            self._file = p
+            self._dir = p.parent
+        else:
+            self._dir = p
+            self._file = p / "config.json"
+        self._icons_dir = self._dir / "icons"
+        self._sounds: list[Sound] = []
+        self.settings = Settings()
+        self._extra: dict = {}           # unknown top-level keys, preserved on save
+        self._dirty = False
+
+        self._save_timer = QTimer(self)
+        self._save_timer.setSingleShot(True)
+        self._save_timer.setInterval(SAVE_DELAY_MS)
+        self._save_timer.timeout.connect(self.flush)
+        app = QCoreApplication.instance()
+        if app is not None:
+            app.aboutToQuit.connect(self.flush)
+
+        self._load()
+
+    # ------------------------------------------------------------------ paths
+    @property
+    def config_file(self) -> Path:
+        return self._file
+
+    @property
+    def icons_dir(self) -> Path:
+        return self._icons_dir
+
+    # ------------------------------------------------------------------ queries
+    @property
+    def sounds(self) -> list[Sound]:
+        return [dataclasses.replace(s) for s in self._sounds]
+
+    def get(self, sound_id: str) -> Sound | None:
+        s = self._find(sound_id)
+        return dataclasses.replace(s) if s is not None else None
+
+    def _find(self, sound_id: str) -> Sound | None:
+        for s in self._sounds:
+            if s.id == sound_id:
+                return s
+        return None
+
+    def _require(self, sound_id: str) -> Sound:
+        s = self._find(sound_id)
+        if s is None:
+            raise KeyError(sound_id)
+        return s
+
+    # ------------------------------------------------------------------ mutations
+    @staticmethod
+    def _validate_audio_path(path: str) -> str:
+        if not isinstance(path, str) or not path:
+            raise ValueError("Percorso del file audio non valido")
+        p = os.path.abspath(os.path.expanduser(path))
+        if not os.path.isfile(p):
+            raise ValueError(f"File audio non trovato: {p}")
+        ext = os.path.splitext(p)[1].lower()
+        if ext not in SUPPORTED_MEDIA_EXTS:
+            raise ValueError(f"Formato non supportato: {ext or '(nessuna estensione)'}")
+        return p
+
+    def add_sound(self, path: str, name: str | None = None) -> Sound:
+        p = self._validate_audio_path(path)
+        if name is None or not str(name).strip():
+            name = Path(p).stem
+        sound = Sound(id=uuid.uuid4().hex, name=str(name).strip(), path=p)
+        self._sounds.append(sound)
+        self._changed_sounds()
+        return dataclasses.replace(sound)
+
+    def update_sound(self, sound_id: str, **fields) -> None:
+        s = self._require(sound_id)
+        new = dataclasses.replace(s)
+        for key, value in fields.items():
+            if key == "name":
+                value = str(value).strip()
+                if not value:
+                    raise ValueError("Il nome non può essere vuoto")
+                new.name = value
+            elif key == "path":
+                new.path = self._validate_audio_path(value)
+            elif key == "volume":
+                if isinstance(value, bool) or not isinstance(value, (int, float)):
+                    raise ValueError(f"Volume non valido: {value!r}")
+                new.volume = _clamp_volume(value, s.volume)
+            elif key == "play_mode":
+                if value is not None and value not in SAME_SOUND_POLICIES:
+                    raise ValueError(f"Modalità di riproduzione non valida: {value!r} "
+                                     f"(ammesse: None, {', '.join(SAME_SOUND_POLICIES)})")
+                new.play_mode = value
+            elif key == "stop_others":
+                if value is not None and not isinstance(value, bool):
+                    raise ValueError(f"Valore non valido per stop_others: {value!r} "
+                                     "(atteso None, True o False)")
+                new.stop_others = value
+            elif key == "loop":
+                if not isinstance(value, bool):
+                    raise ValueError(f"Valore non valido per loop: {value!r} (atteso booleano)")
+                new.loop = value
+            else:
+                raise ValueError(f"Campo non modificabile: {key}")
+        if new != s:
+            for f in ("name", "path", "volume", "play_mode", "stop_others", "loop"):
+                setattr(s, f, getattr(new, f))
+            self._changed_sounds()
+
+    def effective_play_mode(self, sound_id: str) -> str:
+        """Per-sound play_mode override, or settings.same_sound_policy."""
+        s = self._find(sound_id)
+        if s is not None and s.play_mode in SAME_SOUND_POLICIES:
+            return s.play_mode
+        return self.settings.same_sound_policy
+
+    def effective_stop_others(self, sound_id: str) -> bool:
+        """Per-sound stop_others override, or settings.other_sounds_policy == "stop"."""
+        s = self._find(sound_id)
+        if s is not None and isinstance(s.stop_others, bool):
+            return s.stop_others
+        return self.settings.other_sounds_policy == "stop"
+
+    def set_icon(self, sound_id: str, image_path: str | None) -> None:
+        s = self._require(sound_id)
+        target = self._icons_dir / f"{s.id}.png"
+        if image_path is None:
+            if s.icon is None and not target.exists():
+                return
+            self._remove_icon_file(s)
+            s.icon = None
+            self._changed_sounds()
+            return
+        image = self._load_icon_image(str(image_path))
+        self._icons_dir.mkdir(parents=True, exist_ok=True)
+        tmp = target.with_name(f".{target.name}.tmp-{os.getpid()}")
+        if not image.save(str(tmp), "PNG"):
+            tmp.unlink(missing_ok=True)
+            raise ValueError("Impossibile salvare l'icona")
+        os.replace(tmp, target)
+        s.icon = str(target)
+        self._changed_sounds()
+
+    @staticmethod
+    def _load_icon_image(image_path: str) -> QImage:
+        if not os.path.isfile(image_path):
+            raise ValueError(f"Immagine non trovata: {image_path}")
+        ext = os.path.splitext(image_path)[1].lower()
+        if ext not in SUPPORTED_IMAGE_EXTS:
+            raise ValueError(f"Formato immagine non supportato: {ext or '(nessuna estensione)'}")
+        reader = QImageReader(image_path)
+        reader.setAutoTransform(True)
+        size = reader.size()
+        is_vector = bytes(reader.format().data()).lower() in (b"svg", b"svgz")
+        if size.isValid() and size.width() > 0 and size.height() > 0:
+            # Vector images are rendered directly at the target size (up or down);
+            # raster images are only ever scaled down.
+            if is_vector or size.width() > ICON_MAX_SIZE or size.height() > ICON_MAX_SIZE:
+                reader.setScaledSize(size.scaled(QSize(ICON_MAX_SIZE, ICON_MAX_SIZE),
+                                                 _keep_aspect()))
+        image = reader.read()
+        if image.isNull():
+            raise ValueError(f"Impossibile caricare l'immagine: {reader.errorString()}")
+        if image.width() > ICON_MAX_SIZE or image.height() > ICON_MAX_SIZE:
+            image = image.scaled(ICON_MAX_SIZE, ICON_MAX_SIZE, _keep_aspect(), _smooth())
+        return image
+
+    def _remove_icon_file(self, s: Sound) -> None:
+        candidates = {self._icons_dir / f"{s.id}.png"}
+        if s.icon:
+            ip = Path(s.icon)
+            if ip.parent == self._icons_dir:   # never delete files outside our icons dir
+                candidates.add(ip)
+        for c in candidates:
+            try:
+                c.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+    def remove_sound(self, sound_id: str) -> None:
+        s = self._require(sound_id)
+        self._remove_icon_file(s)
+        self._sounds.remove(s)
+        self._changed_sounds()
+
+    def move_sound(self, sound_id: str, new_index: int) -> None:
+        s = self._require(sound_id)
+        old = self._sounds.index(s)
+        new_index = max(0, min(int(new_index), len(self._sounds) - 1))
+        if new_index == old:
+            return
+        self._sounds.pop(old)
+        self._sounds.insert(new_index, s)
+        self._changed_sounds()
+
+    def update_settings(self, **fields) -> None:
+        values = {}
+        for key, value in fields.items():
+            if key not in _SETTINGS_FIELDS:
+                raise ValueError(f"Impostazione sconosciuta: {key}")
+            values[key] = _coerce_setting(key, value, strict=True)
+        new = dataclasses.replace(self.settings, **values)
+        if new != self.settings:
+            self.settings = new
+            self._schedule_save()
+            self.settings_changed.emit()
+
+    # ------------------------------------------------------------------ persistence
+    def _changed_sounds(self) -> None:
+        self._schedule_save()
+        self.sounds_changed.emit()
+
+    def _schedule_save(self) -> None:
+        self._dirty = True
+        if QCoreApplication.instance() is None:
+            self.flush()
+        else:
+            self._save_timer.start()
+
+    def flush(self) -> None:
+        """Write pending changes to disk now (atomic)."""
+        self._save_timer.stop()
+        if not self._dirty:
+            return
+        self._dirty = False
+        try:
+            self._write()
+        except OSError as exc:
+            self._dirty = True
+            print(f"soundboard: impossibile salvare la configurazione: {exc}")
+
+    def _to_json(self) -> dict:
+        data = dict(self._extra)
+        data["version"] = CONFIG_VERSION
+        data["settings"] = dataclasses.asdict(self.settings)
+        data["sounds"] = [dataclasses.asdict(s) for s in self._sounds]
+        return data
+
+    def _write(self) -> None:
+        self._dir.mkdir(parents=True, exist_ok=True)
+        tmp = self._file.with_name(f".{self._file.name}.tmp-{os.getpid()}")
+        payload = json.dumps(self._to_json(), indent=2, ensure_ascii=False)
+        with open(tmp, "w", encoding="utf-8") as fh:
+            fh.write(payload)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, self._file)
+
+    def _load(self) -> None:
+        if not self._file.exists():
+            return
+        try:
+            with open(self._file, "r", encoding="utf-8") as fh:
+                data = json.load(fh)
+            if not isinstance(data, dict):
+                raise ValueError("top-level JSON is not an object")
+        except (OSError, ValueError, UnicodeDecodeError) as exc:
+            self._backup_corrupt(exc)
+            return
+
+        settings = data.get("settings")
+        if isinstance(settings, dict):
+            values = {}
+            for key in _SETTINGS_FIELDS:
+                if key in settings:
+                    values[key] = _coerce_setting(key, settings[key], strict=False)
+            self.settings = Settings(**values)
+
+        seen: set[str] = set()
+        for entry in data.get("sounds") or []:
+            sound = self._sound_from_json(entry, seen)
+            if sound is not None:
+                seen.add(sound.id)
+                self._sounds.append(sound)
+
+        self._extra = {k: v for k, v in data.items() if k not in ("version", "settings", "sounds")}
+
+    @staticmethod
+    def _sound_from_json(entry, seen: set[str]) -> Sound | None:
+        if not isinstance(entry, dict):
+            return None
+        path = entry.get("path")
+        if not isinstance(path, str) or not path:
+            return None
+        sid = entry.get("id")
+        if not isinstance(sid, str) or not sid or sid in seen:
+            sid = uuid.uuid4().hex
+        name = entry.get("name")
+        if not isinstance(name, str) or not name.strip():
+            name = Path(path).stem
+        icon = entry.get("icon")
+        if not isinstance(icon, str) or not icon or not os.path.isfile(icon):
+            icon = None
+        play_mode = entry.get("play_mode")
+        if play_mode not in SAME_SOUND_POLICIES:
+            play_mode = None
+        stop_others = entry.get("stop_others")
+        if not isinstance(stop_others, bool):
+            stop_others = None
+        loop = entry.get("loop")
+        return Sound(id=sid, name=name, path=path, icon=icon,
+                     volume=_clamp_volume(entry.get("volume", 1.0), 1.0),
+                     play_mode=play_mode, stop_others=stop_others,
+                     loop=loop if isinstance(loop, bool) else False)
+
+    def _backup_corrupt(self, exc: Exception) -> None:
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        backup = self._file.with_name(f"{self._file.name}.bak-{stamp}")
+        n = 1
+        while backup.exists():
+            backup = self._file.with_name(f"{self._file.name}.bak-{stamp}-{n}")
+            n += 1
+        try:
+            os.replace(self._file, backup)
+            print(f"soundboard: configurazione illeggibile ({exc}); salvata in {backup}")
+        except OSError as err:
+            print(f"soundboard: configurazione illeggibile ({exc}); backup fallito: {err}")
+        self._dirty = True
+        self.flush()
+
+
+def _keep_aspect():
+    from PySide6.QtCore import Qt
+    return Qt.AspectRatioMode.KeepAspectRatio
+
+
+def _smooth():
+    from PySide6.QtCore import Qt
+    return Qt.TransformationMode.SmoothTransformation

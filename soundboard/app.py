@@ -1,0 +1,235 @@
+"""Application entry point: builds the Qt app and wires library, engine, router and UI.
+
+Command line: ``python3 -m soundboard [soundpad://sound/url/<url> | <http(s) url>]``.
+If an instance is already running, the link is forwarded to it (single-instance socket,
+newline-delimited ``show`` / ``open <uri>`` messages) and this process exits.
+
+Environment (tests): ``SOUNDBOARD_INSTANCE_ID=<id>`` uses the socket
+``soundboard-single-instance-<id>`` instead of the default one; ``SOUNDBOARD_NO_ROUTER=1``
+does not start the PipeWire router (no internal sink, no links).
+"""
+from __future__ import annotations
+
+import os
+
+# Must be set before QtMultimedia initialises (see audio_engine.py for the reasons):
+# Qt's native PipeWire backend lets EasyEffects grab every stream, so use pipewire-pulse,
+# and skip the slow hardware-decoder probe.
+os.environ.setdefault("QT_AUDIO_BACKEND", "pulseaudio")
+os.environ.setdefault("QT_FFMPEG_DECODING_HW_DEVICE_TYPES", ",")
+os.environ.setdefault("QT_FFMPEG_ENCODING_HW_DEVICE_TYPES", ",")
+
+import re  # noqa: E402
+import signal  # noqa: E402
+import sys  # noqa: E402
+from dataclasses import dataclass  # noqa: E402
+
+from PySide6.QtCore import QTimer  # noqa: E402
+from PySide6.QtNetwork import QLocalServer, QLocalSocket  # noqa: E402
+from PySide6.QtWidgets import QApplication  # noqa: E402
+
+APP_ID = "soundboard"
+_SOCKET_BASE = "soundboard-single-instance"
+_MAX_MESSAGE = 64 * 1024
+
+
+def socket_name() -> str:
+    """Single-instance socket; ``SOUNDBOARD_INSTANCE_ID`` isolates test instances."""
+    inst = re.sub(r"[^A-Za-z0-9_.-]", "", os.environ.get("SOUNDBOARD_INSTANCE_ID", ""))[:40]
+    return f"{_SOCKET_BASE}-{inst}" if inst else _SOCKET_BASE
+
+
+def _env_flag(name: str) -> bool:
+    return os.environ.get(name, "").strip().lower() in ("1", "true", "yes", "on")
+
+
+@dataclass
+class Components:
+    library: object
+    engine: object
+    router: object
+    window: object
+    importer: object = None
+
+    _done: bool = False
+
+    def shutdown(self) -> None:
+        """Idempotent: stop audio, remove PipeWire links and the internal sink, save config."""
+        if self._done:
+            return
+        self._done = True
+        try:
+            if self.importer is not None:
+                self.importer.abort_all()  # removes partial downloads
+        except Exception:
+            pass
+        try:
+            self.engine.shutdown()
+        finally:
+            try:
+                self.router.shutdown()
+            finally:
+                self.library.flush()
+
+
+def build(config_path=None, start_router: bool = True) -> Components:
+    """Create and wire every component. Requires an existing QApplication."""
+    from .audio_engine import AudioEngine
+    from .config import Library
+    from .pipewire_router import PipeWireRouter
+    from .ui.main_window import MainWindow
+    from .web_import import WebImporter
+
+    library = Library(config_path)
+    router = PipeWireRouter()
+    engine = AudioEngine(library)
+
+    # The engine must never play the "mic copy" while the internal sink is missing:
+    # Qt would silently fall back to the default output (the user's headphones).
+    router.sink_ready_changed.connect(engine.set_inject_sink_ready)
+    engine.set_inject_sink_ready(router.is_sink_ready())
+
+    def sync_router_target() -> None:
+        s = library.settings
+        target = s.mic_source if (s.mic_enabled and s.mic_source) else None
+        if router.target_source() != target:
+            router.set_target_source(target)
+
+    library.settings_changed.connect(sync_router_target)
+    if start_router:
+        router.start()
+    sync_router_target()
+
+    window = MainWindow(library, engine, router)
+    importer = WebImporter(library, window)
+    _wire_importer(importer, window)
+    return Components(library, engine, router, window, importer)
+
+
+def _wire_importer(importer, window) -> None:
+    """Toasts for web downloads; the new sound is selected and scrolled into view."""
+    window.set_web_importer(importer)
+    importer.started.connect(lambda name: window.show_message(f"Scaricamento: {name}…", "info"))
+
+    def on_finished(sound_id: str, name: str) -> None:
+        window.show_message(f"Aggiunto: {name}", "info")
+        window.select_sound(sound_id)
+
+    importer.finished.connect(on_finished)
+    importer.failed.connect(lambda msg: window.show_message(msg, "error"))
+
+
+def _raise_window(window) -> None:
+    if window.isMinimized():
+        window.showNormal()  # keep a maximized window maximized otherwise
+    else:
+        window.show()
+    window.raise_()
+    window.activateWindow()
+
+
+def _notify_running_instance(uri: str | None = None) -> bool:
+    """Return True if another instance is running; ask it to show its window and, with
+    ``uri``, to import that link."""
+    sock = QLocalSocket()
+    sock.connectToServer(socket_name())
+    if not sock.waitForConnected(300):
+        return False
+    line = f"open {uri}" if uri else "show"
+    sock.write(line.replace("\n", " ").replace("\r", " ").encode("utf-8") + b"\n")
+    sock.flush()
+    sock.waitForBytesWritten(1000)
+    sock.disconnectFromServer()
+    if sock.state() != QLocalSocket.LocalSocketState.UnconnectedState:
+        sock.waitForDisconnected(1000)
+    return True
+
+
+def _handle_message(parts: Components, line: str) -> None:
+    line = line.strip()
+    _raise_window(parts.window)
+    if line.startswith("open "):
+        uri = line[5:].strip()
+        if uri and parts.importer is not None:
+            parts.importer.import_url(uri)
+
+
+def _listen_for_instances(parts: Components) -> QLocalServer:
+    name = socket_name()
+    window = parts.window
+    QLocalServer.removeServer(name)  # stale socket after a crash
+    server = QLocalServer(window)
+
+    def on_connection():
+        while server.hasPendingConnections():
+            conn = server.nextPendingConnection()
+            if conn is None:
+                return
+            buf = bytearray()
+            state = {"handled": False}
+
+            def drain(conn=conn, buf=buf, state=state, final=False):
+                buf.extend(bytes(conn.readAll()))
+                while b"\n" in buf:
+                    raw, _, rest = bytes(buf).partition(b"\n")
+                    buf[:] = rest
+                    state["handled"] = True
+                    _handle_message(parts, raw.decode("utf-8", errors="replace"))
+                if len(buf) > _MAX_MESSAGE:
+                    buf.clear()
+                    conn.abort()
+                    return
+                if final:
+                    tail = bytes(buf).strip()
+                    buf.clear()
+                    if tail or not state["handled"]:
+                        # old clients / no newline: treat as a message (or a plain "show")
+                        _handle_message(parts, tail.decode("utf-8", errors="replace") or "show")
+
+            conn.readyRead.connect(drain)
+            conn.disconnected.connect(lambda c=conn, d=drain: (d(final=True), c.deleteLater()))
+            if conn.bytesAvailable():
+                drain()
+
+    server.newConnection.connect(on_connection)
+    if not server.listen(name):
+        print(f"soundboard: impossibile aprire il socket {name}: {server.errorString()}")
+    return server
+
+
+def _uri_from_args(args: list[str]) -> str | None:
+    for a in args:
+        if a and not a.startswith("-"):
+            return a
+    return None
+
+
+def main() -> int:
+    app = QApplication(sys.argv)
+    app.setApplicationName("Soundboard")
+    app.setApplicationDisplayName("Soundboard")
+    app.setDesktopFileName(APP_ID)  # Wayland app_id -> matches soundboard.desktop (taskbar icon)
+
+    uri = _uri_from_args(app.arguments()[1:])
+    if _notify_running_instance(uri):
+        return 0
+
+    parts = build(start_router=not _env_flag("SOUNDBOARD_NO_ROUTER"))
+    server = _listen_for_instances(parts)  # noqa: F841  (parented to the window)
+    parts.window.show()
+    if uri:
+        QTimer.singleShot(0, lambda: parts.importer.import_url(uri))
+
+    app.aboutToQuit.connect(parts.shutdown)
+
+    # Ctrl+C / SIGTERM (e.g. logout) -> clean quit, so the internal sink and links are removed.
+    signal.signal(signal.SIGINT, lambda *_: app.quit())
+    signal.signal(signal.SIGTERM, lambda *_: app.quit())
+    tick = QTimer()
+    tick.start(250)
+    tick.timeout.connect(lambda: None)  # lets the Python interpreter run signal handlers
+
+    try:
+        return app.exec()
+    finally:
+        parts.shutdown()
