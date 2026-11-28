@@ -1295,7 +1295,7 @@ class SettingsPage(QFrame):
         btns.addWidget(self.dl_reset)
         btns.addStretch(1)
         dl.body.addLayout(btns)
-        h3 = QLabel(tr("Sounds added with “Add to Soundpad” on sites like uwupad.me, or by dragging "
+        h3 = QLabel(tr("Sounds added from sites like uwupad.me (soundpad:// links), or by dragging "
                        "a link to an audio file into the window, are downloaded to this folder and "
                        "added to the library."))
         h3.setObjectName("hint")

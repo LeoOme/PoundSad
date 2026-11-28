@@ -44,10 +44,32 @@ v = subprocess.run(["desktop-file-validate", str(path)], capture_output=True, te
 check("autostart: desktop-file-validate passes", v.returncode == 0 and not (v.stdout + v.stderr).strip(),
       (v.stdout + v.stderr).strip())
 proj = os.path.realpath(PROJECT)
-check("autostart: Exec=python3 -m soundboard --minimized",
-      "Exec=python3 -m soundboard --minimized" in lines)
-check("autostart: Path= is the project dir, space unquoted",
-      f"Path={proj}" in lines and " " in proj, f"{proj!r}")
+# plain python3 only when that is this interpreter (not a venv: its python3 symlinks to the system one)
+_which = shutil.which("python3")
+plain = bool(_which and os.path.realpath(_which) == os.path.realpath(sys.executable)
+             and sys.prefix == sys.base_prefix)
+want_exec = ("python3" if plain else autostart._escape(autostart._quote_exec_arg(sys.executable))) \
+    + " -m soundboard --minimized"
+check(f"autostart: Exec={'python3' if plain else 'sys.executable'} -m soundboard --minimized",
+      f"Exec={want_exec}" in lines, str([l for l in lines if l.startswith("Exec")]))
+check("autostart: Path= is the project dir" + (", space unquoted" if " " in proj else ""),
+      f"Path={proj}" in lines, f"{proj!r}")
+# an interpreter path with reserved characters: quoted per the Desktop Entry spec, still valid,
+# read back by refresh (which keeps an absolute interpreter already in the entry)
+odd_py = os.path.join(TMP, 'odd dir $x `y` "z" \\w it\'s', "python3")
+os.makedirs(os.path.dirname(odd_py))
+with open(odd_py, "w") as fh:
+    fh.write("#!/bin/sh\n")
+os.chmod(odd_py, 0o755)
+autostart.set_enabled(True, odd_py)
+odd_exec = [l for l in path.read_text(encoding="utf-8").splitlines() if l.startswith("Exec=")]
+v = subprocess.run(["desktop-file-validate", str(path)], capture_output=True, text=True)
+check("autostart: quoted odd interpreter path validates",
+      v.returncode == 0 and not (v.stdout + v.stderr).strip()
+      and odd_exec and odd_exec[0].startswith('Exec="'), (v.stdout + v.stderr).strip() + str(odd_exec))
+check("autostart: refresh keeps the entry's absolute interpreter",
+      autostart.refresh() and autostart._existing_python() == odd_py, str(autostart._existing_python()))
+autostart.set_enabled(True)
 for key in ("Type=Application", "Name=PoundSad", "Icon=soundboard", "X-GNOME-Autostart-enabled=true",
             "X-KDE-autostart-after=panel"):
     check(f"autostart: {key}", key in lines)
@@ -79,7 +101,11 @@ for tool in ("update-desktop-database", "xdg-mime", "kbuildsycoca6"):
     os.chmod(os.path.join(stub, tool), 0o755)
 fake_home = os.path.join(TMP, "home")
 os.makedirs(fake_home)
-inst_env = {**os.environ, "HOME": fake_home, "XDG_DATA_HOME": os.path.join(fake_home, "share"),
+# PYTHONUSERBASE: a user-site PySide6 (pip --user) must stay importable under the fake HOME,
+# or install.sh rightly warns that the interpreter can't import it.
+import site  # noqa: E402
+inst_env = {**os.environ, "PYTHONUSERBASE": os.environ.get("PYTHONUSERBASE", site.getuserbase()),
+            "HOME": fake_home, "XDG_DATA_HOME": os.path.join(fake_home, "share"),
             "XDG_CONFIG_HOME": os.path.join(fake_home, "cfg"), "PATH": stub + ":" + os.environ["PATH"]}
 inst_auto = os.path.join(fake_home, "cfg", "autostart", "soundboard.desktop")
 r = subprocess.run(["bash", os.path.join(PROJECT, "install.sh")], env=inst_env, capture_output=True,
@@ -95,6 +121,25 @@ r = subprocess.run(["bash", os.path.join(PROJECT, "install.sh")], env=inst_env, 
 got = open(inst_auto).read().splitlines()
 check("install.sh: regenerates an existing autostart entry",
       r.returncode == 0 and f"Path={proj}" in got and "X-KDE-autostart-after=panel" in got,
+      (r.stdout + r.stderr)[-300:])
+menu = os.path.join(fake_home, "share", "applications", "soundboard.desktop")
+check("install.sh: menu Exec=python3 by default",
+      "Exec=python3 -m soundboard %u" in open(menu).read().splitlines())
+r = subprocess.run(["bash", os.path.join(PROJECT, "install.sh")], env={**inst_env, "PYTHON": sys.executable},
+                   capture_output=True, text=True, timeout=60)
+want = f"Exec={autostart._escape(autostart._quote_exec_arg(sys.executable))} -m soundboard %u"
+v = subprocess.run(["desktop-file-validate", menu], capture_output=True, text=True)
+check("install.sh: PYTHON= puts its absolute path in the menu Exec (valid entry, no warning)",
+      r.returncode == 0 and want in open(menu).read().splitlines() and v.returncode == 0
+      and "PySide6" not in r.stderr, (r.stdout + r.stderr)[-300:] + (v.stdout + v.stderr))
+no_qt = os.path.join(stub, "python-no-pyside6")
+with open(no_qt, "w") as fh:
+    fh.write("#!/bin/sh\nexit 1\n")
+os.chmod(no_qt, 0o755)
+r = subprocess.run(["bash", os.path.join(PROJECT, "install.sh")], env={**inst_env, "PYTHON": no_qt},
+                   capture_output=True, text=True, timeout=60)
+check("install.sh: warns when the interpreter has no PySide6",
+      r.returncode == 0 and "cannot import PySide6" in r.stderr and "PYTHON=/path/to/python" in r.stderr,
       (r.stdout + r.stderr)[-300:])
 
 check("parse_args: --minimized + soundpad uri",
@@ -436,6 +481,134 @@ rc, dt = run_exec([(150, press_ctrl_q)])
 check("loop: Ctrl+Q quits", rc == 0 and dt < 4 and shutdown_runs.count(id(parts)) == 1,
       f"rc={rc} dt={dt:.1f} {cnt}")
 dispose(parts)
+
+# 11) SIGTERM / SIGHUP with a window that refuses to close (editor with unsaved edits):
+# app.quit() would be cancelled; the signal path must quit anyway and run the full shutdown.
+import signal  # noqa: E402
+from PySide6.QtWidgets import QDialog  # noqa: E402
+
+
+class RefusingDialog(QDialog):
+    def reject(self):   # like AudioEditorDialog.reject() when the user keeps editing
+        refused.append(1)
+
+
+def run_exec_once(actions, failsafe_ms=5000, failsafe_code=99):
+    """run_exec whose failsafe is cancelled afterwards (no stray app.exit in later loops)."""
+    fs = QTimer()
+    fs.setSingleShot(True)
+    fs.timeout.connect(lambda: app.exit(failsafe_code))
+    fs.start(failsafe_ms)
+    for ms, fn in actions:
+        QTimer.singleShot(ms, fn)
+    t0 = time.monotonic()
+    rc = app.exec()
+    fs.stop()
+    return rc, time.monotonic() - t0
+
+
+pump(5.2)   # let the failsafe timers of the run_exec() calls above expire first
+refused = []
+saved_handlers = {n: signal.getsignal(getattr(signal, n)) for n in sbapp._QUIT_SIGNALS}
+tick = QTimer()
+tick.timeout.connect(lambda: None)   # lets Python run signal handlers, as in main()
+tick.start(50)
+
+parts = launch("c0", tray_available=True)
+pump(0.2)
+dlg = RefusingDialog(parts.window)
+states = []
+
+
+def modal():   # nested event loop, as MainWindow opens the editor (dlg.exec())
+    states.append(dlg.exec())
+
+
+rc, _ = run_exec_once([(50, modal), (300, parts.request_quit)], failsafe_ms=1500, failsafe_code=77)
+check("refusing modal editor: app.quit() is cancelled (the bug's premise)", rc == 77 and refused,
+      f"rc={rc} refused={refused}")
+dlg.deleteLater()
+dispose(parts)
+
+parts = launch("c1", tray_available=True)
+pump(0.2)
+sbapp.install_signal_handlers(parts)
+dlg = RefusingDialog(parts.window)
+refused.clear()
+states.clear()
+rc, dt = run_exec_once([(50, modal), (300, lambda: os.kill(os.getpid(), signal.SIGTERM))])
+check("SIGTERM with a refusing modal editor: both loops exit, full shutdown once",
+      rc == 0 and dt < 4 and states and shutdown_runs.count(id(parts)) == 1 and parts.tray.quitting
+      and not refused, f"rc={rc} dt={dt:.1f} refused={refused} states={states}")
+parts.shutdown()   # main()'s finally: no-op
+check("SIGTERM: shutdown still once after main()'s finally", shutdown_runs.count(id(parts)) == 1)
+dlg.deleteLater()
+dispose(parts)
+
+parts = launch("c2", tray_available=True)
+pump(0.2)
+sbapp.install_signal_handlers(parts)
+dlg = RefusingDialog(parts.window)
+dlg.show()
+refused.clear()
+
+
+def hup_twice():
+    os.kill(os.getpid(), signal.SIGHUP)
+    os.kill(os.getpid(), signal.SIGHUP)   # an extra signal must not stack anything
+
+
+rc, dt = run_exec_once([(100, hup_twice)])
+check("SIGHUP (twice) with a refusing window: quits, shutdown once, nothing asked",
+      rc == 0 and dt < 4 and not refused and shutdown_runs.count(id(parts)) == 1, f"rc={rc} refused={refused}")
+dlg.deleteLater()
+dispose(parts)
+for n, h in saved_handlers.items():
+    signal.signal(getattr(signal, n), h)
+tick.stop()
+
+# 12) single-instance lock: a launch that loses the lock waits for the starting instance
+lock_path = sbapp._instance_lock_path()
+check("instance lock path has the test instance suffix", os.path.basename(lock_path)
+      == f"{os.path.basename(sbapp.socket_name())}.lock" and "test_tray_" in lock_path, lock_path)
+_rt = os.environ.get("XDG_RUNTIME_DIR", "")
+if _rt and os.path.isabs(_rt) and os.path.isdir(_rt):
+    check("single-instance socket is a full path in $XDG_RUNTIME_DIR",
+          sbapp.socket_name() == os.path.join(_rt, f"soundboard-single-instance-test_tray_{os.getpid()}")
+          and os.path.dirname(lock_path) == _rt, sbapp.socket_name())
+os.environ["XDG_RUNTIME_DIR"] = "relative/dir"
+check("single-instance socket: bare name without a usable $XDG_RUNTIME_DIR",
+      sbapp.socket_name() == f"soundboard-single-instance-test_tray_{os.getpid()}", sbapp.socket_name())
+if _rt:
+    os.environ["XDG_RUNTIME_DIR"] = _rt
+else:
+    del os.environ["XDG_RUNTIME_DIR"]
+check("instance lock: taken", sbapp._try_instance_lock() and sbapp._instance_lock_fd is not None)
+check("instance lock fd is not inherited (released at exec / restart)",
+      not os.get_inheritable(sbapp._instance_lock_fd))
+holder = {}
+QTimer.singleShot(2500, lambda: holder.setdefault("parts", launch("c3", minimized=True, tray_available=True)))
+t0 = time.monotonic()
+rc = run_child([])   # this process holds the lock and only listens after 2.5 s ("still building")
+dt = time.monotonic() - t0
+parts = holder.get("parts")
+check("lock held, not listening yet: second launch waits, forwards 'show', exits 0",
+      rc == 0 and dt > 2.5 and parts is not None and wait_for(lambda: parts.window.isVisible(), 3),
+      f"rc={rc} dt={dt:.1f}")
+if parts is not None:
+    dispose(parts)
+os.close(sbapp._instance_lock_fd)
+sbapp._instance_lock_fd = None
+# restart = exec of the same process: the lock is released by exec and taken again
+code = ("import os, sys; from soundboard import app as a; ok = a._try_instance_lock(); "
+        "os.execv(sys.executable, [sys.executable, '-c', 'import sys; from soundboard import app as a; "
+        "sys.exit(0 if a._try_instance_lock() else 3)']) if ok else sys.exit(2)")
+r = subprocess.run([sys.executable, "-c", code], cwd=PROJECT, capture_output=True, text=True, timeout=30)
+check("instance lock: re-taken after exec (request_restart)", r.returncode == 0, f"rc={r.returncode} {r.stderr[-300:]}")
+try:
+    os.unlink(lock_path)
+except OSError:
+    pass
 
 # ---------------------------------------------------------------------- cleanliness
 out = sh(f"gdbus call --session --dest org.kde.kglobalaccel --object-path /component/{COMP} "

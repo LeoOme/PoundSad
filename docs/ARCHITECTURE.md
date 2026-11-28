@@ -97,8 +97,14 @@ python3 -m soundboard [--minimized] [soundpad://sound/url/<url> | <http(s) url>]
 ```
 
 If an instance is already running, the new process connects to the local socket
-`soundboard-single-instance` and sends one newline-terminated message: `show`, `open <uri>` or
-`ping`. Then it exits. The running instance shows its window and imports the link.
+`$XDG_RUNTIME_DIR/soundboard-single-instance` (per user, mode 0700; only without a usable
+`XDG_RUNTIME_DIR` the bare name, which Qt puts in the shared temp dir) and sends one
+newline-terminated message: `show`, `open <uri>` or `ping`. Then it exits. The running instance shows its window and imports the link.
+If no instance answers, the process takes an exclusive `flock` on
+`$XDG_RUNTIME_DIR/soundboard-single-instance.lock`. A launch that finds the lock taken (an
+instance is still starting) keeps retrying the socket for up to 15 s instead of starting a
+second instance. SIGINT, SIGTERM, SIGHUP and SIGQUIT quit without asking any window, so the
+cleanup always runs.
 
 Environment variables for tests:
 
@@ -115,7 +121,10 @@ Environment variables for tests:
   atomic (temporary file + `os.replace`) and debounced. Pending changes are flushed on
   `aboutToQuit` or by `Library.flush()`.
 - Unknown or missing JSON keys never break loading, so the format is forward and backward
-  compatible. Unknown top-level keys are preserved on save.
+  compatible. Unknown keys written by a newer version are preserved on save: top-level ones,
+  those inside `settings` and those of each sound entry (dropped with the sound when it is
+  removed; known keys always win). A `version` newer than `CONFIG_VERSION` is kept as is, with
+  one warning on stderr.
 - Icons chosen by the user are copied, scaled to at most 256 px, as PNG to
   `~/.config/soundboard/icons/<sound_id>.png`, so they survive the original image moving.
 - `Sound` fields: `id`, `name`, `path`, `icon`, `volume`, the per-sound policy overrides
@@ -193,31 +202,51 @@ the editor preview.
 
 ## PipeWire routing (`pipewire_router.py`)
 
-The goal is Soundpad-like injection without a virtual microphone for the user to select.
+The goal is to inject sounds into the real microphone stream, without a virtual microphone for
+the user to select.
 
 1. **Internal sink.** `pactl load-module module-null-sink sink_name=soundboard_inject` (stereo,
    48 kHz, float32), marked with the property `soundboard.inject=<pid>`. A marked sink whose
    creator is dead is a crash leftover: it is adopted and later unloaded. A sink whose creator is
-   alive belongs to another running instance and is left alone. If WirePlumber makes the new sink
-   the default output, the previous default is restored.
+   alive belongs to another running instance and is left alone. "Alive" means `/proc/<pid>`
+   exists *and* its `cmdline` contains `soundboard`, so a PID reused by an unrelated process does
+   not keep a leftover alive. While a loaded module's node has not appeared in the graph, no
+   second sink is loaded; if it does not appear within 10 s (e.g. `pactl` and `pw-dump` talk to
+   different servers) the module is unloaded and counted as a failure.
 2. **Graph model.** A long-running `pw-dump -m` (`QProcess`) prints a full snapshot and then
    incremental updates (removed objects come as `{"id": N, "info": null}`). The router keeps a
-   small model of nodes, ports and links. If the monitor dies, it restarts.
-3. **Sources.** `list_sources()` returns real and virtual `Audio/Source` nodes, excluding monitors
+   small model of nodes, ports and links, plus `default.audio.sink` from the `default` Metadata
+   object (updates carry only the changed keys). If the monitor dies, it restarts.
+3. **Default output guard.** Our sink must never be the default output: WirePlumber would move
+   the desktop's streams (games, browser) into it, and its monitor is linked into the recording
+   apps. Whenever `default.audio.sink` is `soundboard_inject` (right after creation, or later,
+   e.g. when a Bluetooth headset turns off), the router:
+   - restores the previous default, or else the `Audio/Sink` with the highest
+     `priority.session`, with `pactl set-default-sink`; at most 3 attempts per 60 s, at least 2 s
+     apart, so it never fights WirePlumber in a loop;
+   - meanwhile creates no injection links and removes the ones it owns;
+   - if no other output exists (or the attempts are used up) and a target microphone is set,
+     reports it once per episode through `error`.
+
+   Normal injection resumes on the next reconcile once the default is another sink.
+4. **Sources.** `list_sources()` returns real and virtual `Audio/Source` nodes, excluding monitors
    and our own sink.
-4. **Reconcile** (debounced, about 120 ms after any change). For the target source, every
+5. **Reconcile** (debounced, about 120 ms after any change). For the target source, every
    `Stream/Input/Audio` node linked from that source's output ports is a recording app (Discord,
    OBS, …). Our own process, monitor streams and peak meters are skipped. For each one, the
    router links the internal sink's monitor ports to the stream's input ports with
    `pw-link <out-port-id> <in-port-id>` (numeric ids, never names). Channels are matched FL→FL and
    FR→FR, both to a mono input, or by order for unpositioned AUX ports. Links that are no longer
    wanted are removed with `pw-link -d`.
-5. `injected_clients()` returns the human names of the linked apps (`application.name`, …). The
+6. `injected_clients()` returns the human names of the linked apps (`application.name`, …). The
    UI shows them as *Active in: Discord*.
-6. `shutdown()` removes our links and unloads the sink. App exit and `SIGTERM` both get there.
+7. `shutdown()` removes our links and unloads the sink, including one whose `load-module` is still
+   in flight. App exit and `SIGINT`/`SIGTERM`/`SIGHUP`/`SIGQUIT` all get there.
 
 Failures are bounded: sink creation and link creation have retry limits, and errors are reported
-once through the `error` signal.
+once through the `error` signal. The helper processes (`pactl`, `pw-link`, `pw-dump`) run with
+`LC_ALL=C`, because some of their messages are parsed (e.g. `pw-link`'s "File exists" for a link
+that is already there) and would otherwise be translated.
 
 ## Global shortcuts (`hotkeys.py`)
 
@@ -237,7 +266,21 @@ once through the `error` signal.
 - `hotkeys_enabled = False` and app shutdown call `setInactive`. The keys stay reserved and listed
   in System Settings, but KDE stops grabbing them.
 - While the UI captures a key (`HotkeyEdit`), `set_capturing(True)` calls `blockGlobalShortcuts`,
-  so existing global shortcuts reach the capture widget. A 15 s safety timeout always unblocks.
+  so existing global shortcuts reach the capture widget. A 15 s safety timeout always unblocks;
+  when it fires, the controller emits `capture_timed_out` and `HotkeyBridge` cancels the capture
+  as if Esc was pressed, so the widget never waits for keys that KDE has taken back.
+- Capture refuses (not only warns about) Enter, Tab, Backtab, Space, and Shift+Esc/Backspace
+  without Ctrl/Alt/Meta: they drive keyboard navigation in every app. Other lone keys (letters)
+  are still accepted with a warning; keys already stored in the config load as before.
+- **Crash cleanup.** kglobalacceld keeps grabbing keys registered with `SetPresent` after their
+  client dies. While shortcuts are active, one detached `/bin/sh` per process waits on our PID
+  (`tail --pid`) and then calls `setInactive` for each active action through `gdbus` (5 s
+  `timeout` each). It is re-spawned only when the set of active actions changes, and killed by
+  `shutdown()` (clean exit, and before the `os.execv` restart, which keeps the same PID).
+- **Hung kglobalaccel.** Before building the `QDBusInterface` (whose introspection waits 25 s),
+  a 1.5 s `Introspect` probe checks that the service answers. Inside a sync, the first call that
+  times out stops the remaining blocking calls; the sync is retried with a 2–60 s backoff, and
+  skipped actions are not recorded as failures.
 - PySide6 D-Bus limits: plain `QDBusMessage` calls work for basic types, but PySide6 can't read
   complex replies (`ai`, `aas`) or build a `u`. So `setShortcut`/`shortcut` go through
   `QMetaObject.invokeMethod` on a dynamic `QDBusInterface`, where QtDBus does the marshalling.
@@ -293,7 +336,8 @@ field differs from the defaults.
   accepted too.
 - `WebImporter.import_url()` downloads with `QNetworkAccessManager` into
   `effective_download_dir(settings)` (default `<XDG music dir>/soundboard`). Limits: 100 MB, a
-  60 s inactivity timeout, 3 concurrent downloads and 10 redirects.
+  60 s inactivity timeout, a 10 min overall limit per download (`TOTAL_TIMEOUT_MS`, so a server
+  trickling bytes can't hold one of the slots forever), 3 concurrent downloads and 10 redirects.
 - Redirects are followed manually: only http/https, and a redirect to `soundpad://…` is
   unwrapped. Content type and extension are checked before the file is accepted.
 - Downloads are written to `<name>.part` and renamed without overwriting (`name (2).ext`, …). Then
@@ -309,8 +353,13 @@ field differs from the defaults.
   to appear at login. Tray availability can be injected, so the logic is testable offscreen.
 - `autostart.py` manages `$XDG_CONFIG_HOME/autostart/soundboard.desktop`. The file existing means
   start at login is enabled. Its `Exec` is `python3 -m soundboard --minimized` with `Path=` set to
-  the project folder. It has no Qt dependency, so `install.sh` can run
-  `python3 -m soundboard.autostart --refresh` to re-point an existing entry after the folder moves.
+  the project folder. `python3` is replaced by `sys.executable` (quoted per the Desktop Entry
+  spec) when the app does not run under the `python3` found in PATH, or runs in a venv: the login
+  session resolves `python3` from the system PATH, which may lack PySide6. It has no Qt
+  dependency, so `install.sh` can run `python3 -m soundboard.autostart --refresh` to re-point an
+  existing entry after the folder moves; the refresh keeps an absolute interpreter already in the
+  entry. `install.sh` uses `${PYTHON:-python3}`, warns if it cannot import PySide6, and writes its
+  absolute path in the menu entry's `Exec` only when `PYTHON` is set.
 
 ## i18n
 
@@ -341,5 +390,8 @@ field differs from the defaults.
   sinks and a fake microphone (`sbtest_mic`), so test tones can never reach real apps, and they
   register shortcuts under a separate KGlobalAccel component. They exit with `SKIP` (code 2)
   while the user's own instance is running.
+- `test_router_logic` drives the router's parser and reconcile with synthetic `pw-dump` batches
+  and recorded commands: it never touches the real graph. `test_hotkeys_watchdog` re-runs itself
+  under `dbus-run-session` (a private bus with a fake kglobalaccel) and stubs `gdbus`.
 - `tools/make_screenshots.py` builds a demo library with the same fakes and saves the README
   screenshots offscreen.

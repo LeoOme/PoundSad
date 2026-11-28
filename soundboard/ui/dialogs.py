@@ -264,11 +264,14 @@ class EditSoundDialog(QDialog):
         if path and path != s.path:
             fields["path"] = path
         try:
-            if fields:
-                self._library.update_sound(self._id, **fields)
+            # icon first: it is the step that fails on bad images or disk errors, and nothing
+            # must be renamed/relinked when it does (Cancel can't undo that)
             if self._icon_changed:
                 self._library.set_icon(self._id, self._icon_path)
-        except (KeyError, ValueError) as exc:
+                self._icon_changed = False
+            if fields:
+                self._library.update_sound(self._id, **fields)
+        except (KeyError, ValueError, OSError) as exc:
             self._path_warn.setText(str(exc))
             return
         self.accept()

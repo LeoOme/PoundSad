@@ -2,7 +2,7 @@
 
 # PoundSad
 
-**A low-latency soundboard for Linux that plays sounds into your microphone, like Soundpad on Windows, without a virtual microphone.**
+**A low-latency soundboard for Linux that plays sounds into your microphone, without a virtual microphone.**
 
 [🇬🇧 English](#english) · [🇮🇹 Italiano](#italiano)
 
@@ -38,7 +38,7 @@ PoundSad is a PySide6 desktop app for PipeWire. Your friends on Discord hear the
 - **Hear myself:** choose the output device, with separate volumes for you and for the microphone.
 - **Global shortcuts** through KDE's KGlobalAccel: play and stop per sound, and *Stop all*. They work while a game or another window has focus. Keys already used by KDE or another app are refused, never stolen.
 - **Non-destructive audio editor:** waveform with zoom, trim handles, fade in/out, gain, normalize, a preview that plays only in your headphones (never into the mic), and export to mp3 / ogg / opus / wav / flac / m4a. The original file is never modified.
-- **Web import:** the *"Add to Soundpad"* buttons on sites like [uwupad.me](https://uwupad.me) open `soundpad://` links, which PoundSad handles. You can also drag a link to an audio file from your browser into the window. Downloads go to a folder you choose.
+- **Web import:** the add buttons on sites like [uwupad.me](https://uwupad.me) open `soundpad://` links, which PoundSad handles. You can also drag a link to an audio file from your browser into the window. Downloads go to a folder you choose.
 - **Tray icon**, close to tray, and optional start at login (minimized to the tray).
 - **Single instance:** opening a link or launching the app again brings the running window forward.
 - **English and Italian UI.** It follows your desktop language, or you can pick one in Settings.
@@ -91,7 +91,7 @@ Alternatively, run `rpm-ostree install python3-pyside6` and reboot.
 pip install --user PySide6
 ```
 
-Some distributions block `pip install --user` (Debian/Ubuntu: "externally-managed-environment"). There, use your distro's PySide6 package if it includes QtMultimedia, or a virtual environment: `python3 -m venv ~/.venvs/poundsad && ~/.venvs/poundsad/bin/pip install PySide6`. In that case run the app with that venv's `python3`. Note that `install.sh` writes a menu entry that calls the system `python3`.
+Some distributions block `pip install --user` (Debian/Ubuntu: "externally-managed-environment"). There, use your distro's PySide6 package if it includes QtMultimedia, or a virtual environment: `python3 -m venv ~/.venvs/poundsad && ~/.venvs/poundsad/bin/pip install PySide6`. In that case run the app with that venv's `python3`, and install with `PYTHON=~/.venvs/poundsad/bin/python3 ./install.sh` so the menu entry uses it (by default it calls `python3` from the system PATH).
 
 > Note: the pip wheel of PySide6 bundles its own FFmpeg libraries for QtMultimedia. The command-line `ffmpeg`/`ffprobe` are still needed for edits, video files, waveforms and export.
 
@@ -111,6 +111,8 @@ The Python package is called `soundboard`. Run it from the cloned folder.
 - adds the app to your application menu (`~/.local/share/applications/soundboard.desktop`, icon in `~/.local/share/icons`);
 - registers PoundSad as the handler for `soundpad://` links (`xdg-mime`);
 - if start at login is already enabled, rewrites that entry so it points at the current folder.
+
+Set `PYTHON=/path/to/python` to use a specific interpreter (venv, pyenv) for the menu entry. `install.sh` warns if the interpreter cannot import PySide6. Start at login uses the interpreter the app is running with.
 
 If you move the folder, run `./install.sh` again. To uninstall, delete those two files and the `x-scheme-handler/soundpad` line in `~/.config/mimeapps.list`. Your sounds and settings live in `~/.config/soundboard/`.
 
@@ -142,9 +144,9 @@ There is no pip package yet: `pyproject.toml` only holds metadata.
 
 #### Global shortcuts (KDE Plasma)
 
-In the detail panel, click the shortcut field (or the shortcut line under a tile), then press a key combination, e.g. `Alt+F12`. Each sound can have a *play* and a *stop* key, and Settings has a *Stop all* key. Keys already used by KDE or another app are refused, with the name of the owner. The shortcuts also appear in System Settings → Shortcuts, and changes made there are taken back into PoundSad. A toolbar button turns all shortcuts on or off.
+In the detail panel, click the shortcut field (or the shortcut line under a tile), then press a key combination, e.g. `Alt+F12`. Each sound can have a *play* and a *stop* key, and Settings has a *Stop all* key. Keys already used by KDE or another app are refused, with the name of the owner. Enter, Tab and Space without Ctrl, Alt or Meta are refused too, because every app uses them for keyboard navigation. The shortcuts also appear in System Settings → Shortcuts, and changes made there are taken back into PoundSad. A toolbar button turns all shortcuts on or off.
 
-Shortcuts work only while PoundSad is running. Use the tray and start at login to keep them available.
+Shortcuts work only while PoundSad is running. Use the tray and start at login to keep them available. If PoundSad crashes or is killed, its keys are released automatically, so they don't stay blocked system-wide.
 
 #### Audio editor
 
@@ -157,13 +159,13 @@ Choose **Edit audio…** in the detail panel or the right-click menu.
 
 #### Importing from the web
 
-Run `./install.sh` once. On a site like [uwupad.me](https://uwupad.me), click **Add to Soundpad**. Your browser asks whether to open the link with PoundSad. The sound is downloaded, added and selected. You can also drag a link to an audio file from the browser into the window.
+Run `./install.sh` once. On a site like [uwupad.me](https://uwupad.me), click the button that adds a sound (it opens a `soundpad://` link). Your browser asks whether to open the link with PoundSad. The sound is downloaded, added and selected. You can also drag a link to an audio file from the browser into the window.
 
-Downloads go to `~/Music/soundboard` by default (your XDG music folder). You can change this in Settings → Downloads. Only http/https URLs are downloaded, up to 100 MB, without overwriting existing files.
+Downloads go to `~/Music/soundboard` by default (your XDG music folder). You can change this in Settings → Downloads. Only http/https URLs are downloaded, up to 100 MB and 10 minutes per download, without overwriting existing files.
 
 #### Tray and start at login
 
-Closing the window keeps PoundSad running in the tray (configurable), so shortcuts keep working. To quit, use **Quit** in the tray menu or press Ctrl+Q. In Settings → Startup you can enable **Start at login**, which writes an XDG autostart entry, and choose to start minimized to the tray.
+Closing the window keeps PoundSad running in the tray (configurable), so shortcuts keep working. To quit, use **Quit** in the tray menu or press Ctrl+Q. Logging out, closing the terminal it was started from, or Ctrl+C there also quit cleanly (the internal sink, its links and the shortcuts are always removed). Launching PoundSad again while it is still starting brings up the same instance instead of a second one. In Settings → Startup you can enable **Start at login**, which writes an XDG autostart entry, and choose to start minimized to the tray.
 
 [↑ Back to top](#top)
 
@@ -171,12 +173,13 @@ Closing the window keeps PoundSad running in the tray (configurable), so shortcu
 
 ### How mic injection works
 
-Soundpad on Windows injects sounds into the microphone stream. PoundSad does the equivalent with the PipeWire graph:
+PoundSad injects sounds into the microphone stream using the PipeWire graph:
 
 1. At startup it creates an internal null sink, `soundboard_inject` (`pactl load-module module-null-sink`). Every sound is played twice: once to your monitor device, and once into this sink.
 2. It watches the graph with a long-running `pw-dump -m`.
 3. For the source you selected (e.g. `easyeffects_source`), it finds every recording stream (`Stream/Input/Audio`) linked from that source, such as Discord or OBS. It then adds links from the internal sink's monitor ports to those streams' input ports (`pw-link`).
 4. Links are reconciled on every graph change, so apps that start or stop recording are followed automatically. On exit, the links and the sink are removed.
+5. The internal sink must never become your default output, or your desktop audio (games, browser) would be sent into the call. If the system picks it (for example when your only headset turns off), PoundSad switches back to your previous output. While no other output exists, it sends no sounds into the microphone and tells you once.
 
 Your voice still flows through your filters untouched, and the sounds are added after them. There is no extra virtual device for you to select, so the default source is unchanged. Qt audio uses the PulseAudio backend through pipewire-pulse (`QT_AUDIO_BACKEND=pulseaudio`), because Easy Effects' "process all outputs" would otherwise capture the injection stream.
 
@@ -192,6 +195,7 @@ More details for contributors: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 - The microphone source in PoundSad must be the one your app records from. Check the input device in Discord, OBS, etc. The status line should say *Active in: &lt;app&gt;*. If it says *No app is recording*, the app is using another source or isn't recording right now.
 - Discord's **Krisp noise suppression** can filter out sounds as "noise". Turn it off in Voice & Video → Noise suppression.
 - Check the microphone volume slider in PoundSad, and that *Play into microphone* is on.
+- If PoundSad says *No audio output is available*, connect or turn on an output device (headphones, speakers). Injection resumes by itself.
 
 **A shortcut does nothing**
 - Global shortcuts need **KDE Plasma** (KGlobalAccel). On other desktops the shortcut controls say *Not available on this system*.
@@ -214,7 +218,7 @@ More details for contributors: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 - Global shortcuts are KDE-only. There is no fallback for GNOME or the XDG GlobalShortcuts portal yet.
 - Tested only on KDE Plasma 6 / Wayland / Bazzite. X11 and other desktops are untested.
 - Requires pipewire-pulse (`pactl`). A pure PulseAudio system is not supported.
-- `install.sh` and the autostart entry run `python3 -m soundboard` from the cloned folder with the system `python3`. There is no package yet.
+- `install.sh` and the autostart entry run `python3 -m soundboard` from the cloned folder, with the system `python3` unless `PYTHON=` (install) or a venv (autostart) says otherwise. There is no package yet.
 
 [↑ Back to top](#top)
 
@@ -287,7 +291,7 @@ Issues and pull requests are welcome. Please keep the dependencies to the standa
 
 ### Disclaimer
 
-PoundSad is an independent project. It is not affiliated with or endorsed by Soundpad, Voicemod, uwupad or any other product or site mentioned here. `soundpad://` "Add to Soundpad" links are supported only for compatibility with sites that offer them.
+PoundSad is an independent project. It is not affiliated with or endorsed by any product or site mentioned here. `soundpad://` links are supported only for compatibility with sites that offer them.
 
 [↑ Back to top](#top)
 
@@ -297,7 +301,7 @@ PoundSad is an independent project. It is not affiliated with or endorsed by Sou
 
 ## 🇮🇹 Italiano
 
-**Una soundboard a bassa latenza per Linux che riproduce i suoni nel microfono, come Soundpad su Windows, senza microfono virtuale.**
+**Una soundboard a bassa latenza per Linux che riproduce i suoni nel microfono, senza microfono virtuale.**
 
 PoundSad è un'app desktop PySide6 per PipeWire. I tuoi amici su Discord sentono i suoni mescolati alla tua voce. Tieni i filtri del microfono (per esempio Easy Effects) e non devi cambiare nessuna impostazione nelle app vocali.
 
@@ -323,7 +327,7 @@ Le schermate sono [in cima alla pagina](#top) e nella [sezione inglese](#english
 - **Ascoltami:** scegli il dispositivo di uscita, con volumi separati per te e per il microfono.
 - **Scorciatoie globali** tramite KGlobalAccel di KDE: riproduci e ferma per ogni suono, più *Ferma tutto*. Funzionano anche mentre un gioco o un'altra finestra è in primo piano. I tasti già usati da KDE o da altre app vengono rifiutati, mai rubati.
 - **Editor audio non distruttivo:** forma d'onda con zoom, maniglie di taglio, dissolvenza in entrata e in uscita, amplificazione, normalizzazione, anteprima solo in cuffia (mai nel microfono) ed esportazione in mp3 / ogg / opus / wav / flac / m4a. Il file originale non viene mai modificato.
-- **Importazione dal web:** i pulsanti *"Aggiungi a Soundpad"* di siti come [uwupad.me](https://uwupad.me) aprono link `soundpad://`, che PoundSad gestisce. Puoi anche trascinare nella finestra un link a un file audio dal browser. I download finiscono in una cartella a tua scelta.
+- **Importazione dal web:** i pulsanti per aggiungere i suoni di siti come [uwupad.me](https://uwupad.me) aprono link `soundpad://`, che PoundSad gestisce. Puoi anche trascinare nella finestra un link a un file audio dal browser. I download finiscono in una cartella a tua scelta.
 - **Icona nell'area di notifica**, chiusura nell'area di notifica e avvio all'accesso facoltativo (ridotto a icona).
 - **Istanza singola:** aprendo un link o rilanciando l'app, la finestra già aperta torna in primo piano.
 - **Interfaccia in italiano e in inglese.** Segue la lingua del desktop, oppure puoi sceglierla nelle Impostazioni.
@@ -376,7 +380,7 @@ In alternativa, esegui `rpm-ostree install python3-pyside6` e riavvia.
 pip install --user PySide6
 ```
 
-Alcune distribuzioni bloccano `pip install --user` (Debian/Ubuntu: "externally-managed-environment"). Lì usa il pacchetto PySide6 della distribuzione, se include QtMultimedia, oppure un ambiente virtuale: `python3 -m venv ~/.venvs/poundsad && ~/.venvs/poundsad/bin/pip install PySide6`. In quel caso avvia l'app con il `python3` del venv. Nota che `install.sh` crea una voce di menu che usa il `python3` di sistema.
+Alcune distribuzioni bloccano `pip install --user` (Debian/Ubuntu: "externally-managed-environment"). Lì usa il pacchetto PySide6 della distribuzione, se include QtMultimedia, oppure un ambiente virtuale: `python3 -m venv ~/.venvs/poundsad && ~/.venvs/poundsad/bin/pip install PySide6`. In quel caso avvia l'app con il `python3` del venv e installa con `PYTHON=~/.venvs/poundsad/bin/python3 ./install.sh`, così la voce di menu lo usa (di default chiama il `python3` del PATH di sistema).
 
 > Nota: il pacchetto pip di PySide6 include le proprie librerie FFmpeg per QtMultimedia. I comandi `ffmpeg`/`ffprobe` servono comunque per le modifiche audio, i video, la forma d'onda e l'esportazione.
 
@@ -396,6 +400,8 @@ Il pacchetto Python si chiama `soundboard`. Avvialo dalla cartella clonata.
 - aggiunge l'app al menu delle applicazioni (`~/.local/share/applications/soundboard.desktop`, icona in `~/.local/share/icons`);
 - registra PoundSad come gestore dei link `soundpad://` (`xdg-mime`);
 - se l'avvio all'accesso è già attivo, riscrive quella voce perché punti alla cartella attuale.
+
+Imposta `PYTHON=/percorso/di/python` per usare un interprete specifico (venv, pyenv) nella voce di menu. `install.sh` avvisa se l'interprete non riesce a importare PySide6. L'avvio all'accesso usa l'interprete con cui gira l'app.
 
 Se sposti la cartella, rilancia `./install.sh`. Per disinstallare, elimina quei due file e la riga `x-scheme-handler/soundpad` in `~/.config/mimeapps.list`. I suoni e le impostazioni sono in `~/.config/soundboard/`.
 
@@ -427,9 +433,9 @@ Non c'è ancora un pacchetto pip: `pyproject.toml` contiene solo i metadati.
 
 #### Scorciatoie globali (KDE Plasma)
 
-Nel pannello dei dettagli clicca il campo della scorciatoia (o la riga della scorciatoia sotto un riquadro), poi premi una combinazione di tasti, per esempio `Alt+F12`. Ogni suono può avere un tasto per *riprodurre* e uno per *fermare*, e nelle Impostazioni c'è un tasto per *Ferma tutto*. I tasti già usati da KDE o da un'altra app vengono rifiutati, indicando chi li usa. Le scorciatoie compaiono anche in Impostazioni di sistema → Scorciatoie, e le modifiche fatte lì vengono riprese da PoundSad. Un pulsante nella barra in alto attiva o disattiva tutte le scorciatoie.
+Nel pannello dei dettagli clicca il campo della scorciatoia (o la riga della scorciatoia sotto un riquadro), poi premi una combinazione di tasti, per esempio `Alt+F12`. Ogni suono può avere un tasto per *riprodurre* e uno per *fermare*, e nelle Impostazioni c'è un tasto per *Ferma tutto*. I tasti già usati da KDE o da un'altra app vengono rifiutati, indicando chi li usa. Vengono rifiutati anche Invio, Tab e Spazio senza Ctrl, Alt o Meta, perché tutte le app li usano per muoversi con la tastiera. Le scorciatoie compaiono anche in Impostazioni di sistema → Scorciatoie, e le modifiche fatte lì vengono riprese da PoundSad. Un pulsante nella barra in alto attiva o disattiva tutte le scorciatoie.
 
-Le scorciatoie funzionano solo mentre PoundSad è in esecuzione. Usa l'area di notifica e l'avvio all'accesso per averle sempre disponibili.
+Le scorciatoie funzionano solo mentre PoundSad è in esecuzione. Usa l'area di notifica e l'avvio all'accesso per averle sempre disponibili. Se PoundSad va in crash o viene terminato, i suoi tasti vengono liberati automaticamente, così non restano bloccati in tutto il sistema.
 
 #### Editor audio
 
@@ -442,13 +448,13 @@ Scegli **Modifica audio…** nel pannello dei dettagli o nel menu del clic destr
 
 #### Importare dal web
 
-Lancia `./install.sh` una volta. Su un sito come [uwupad.me](https://uwupad.me) clicca **Aggiungi a Soundpad**. Il browser chiede se aprire il link con PoundSad. Il suono viene scaricato, aggiunto e selezionato. Puoi anche trascinare nella finestra un link a un file audio dal browser.
+Lancia `./install.sh` una volta. Su un sito come [uwupad.me](https://uwupad.me) clicca il pulsante che aggiunge un suono (apre un link `soundpad://`). Il browser chiede se aprire il link con PoundSad. Il suono viene scaricato, aggiunto e selezionato. Puoi anche trascinare nella finestra un link a un file audio dal browser.
 
-I download finiscono in `~/Musica/soundboard` (la cartella Musica XDG). Puoi cambiarla in Impostazioni → Download. Vengono scaricati solo URL http/https, fino a 100 MB, senza sovrascrivere i file esistenti.
+I download finiscono in `~/Musica/soundboard` (la cartella Musica XDG). Puoi cambiarla in Impostazioni → Download. Vengono scaricati solo URL http/https, fino a 100 MB e 10 minuti per download, senza sovrascrivere i file esistenti.
 
 #### Area di notifica e avvio all'accesso
 
-Chiudendo la finestra PoundSad resta attivo nell'area di notifica (configurabile), così le scorciatoie continuano a funzionare. Per uscire usa **Esci** nel menu dell'icona oppure Ctrl+Q. In Impostazioni → Avvio puoi attivare **Avvia all'accesso**, che crea una voce di avvio automatico XDG, e scegliere di partire ridotto nell'area di notifica.
+Chiudendo la finestra PoundSad resta attivo nell'area di notifica (configurabile), così le scorciatoie continuano a funzionare. Per uscire usa **Esci** nel menu dell'icona oppure Ctrl+Q. Anche il logout, la chiusura del terminale da cui è stato avviato o Ctrl+C lì chiudono l'app in modo pulito (il sink interno, i suoi collegamenti e le scorciatoie vengono sempre rimossi). Rilanciando PoundSad mentre si sta ancora avviando torna in primo piano la stessa istanza, invece di aprirne una seconda. In Impostazioni → Avvio puoi attivare **Avvia all'accesso**, che crea una voce di avvio automatico XDG, e scegliere di partire ridotto nell'area di notifica.
 
 [↑ Torna su](#top)
 
@@ -456,12 +462,13 @@ Chiudendo la finestra PoundSad resta attivo nell'area di notifica (configurabile
 
 ### Come funziona l'iniezione nel microfono
 
-Su Windows, Soundpad inserisce i suoni nel flusso del microfono. PoundSad fa l'equivalente con il grafo di PipeWire:
+PoundSad inserisce i suoni nel flusso del microfono usando il grafo di PipeWire:
 
 1. All'avvio crea un sink nullo interno, `soundboard_inject` (`pactl load-module module-null-sink`). Ogni suono viene riprodotto due volte: una sul tuo dispositivo di ascolto e una in questo sink.
 2. Osserva il grafo con un `pw-dump -m` sempre attivo.
 3. Per la sorgente scelta (es. `easyeffects_source`) trova ogni flusso di registrazione (`Stream/Input/Audio`) collegato a quella sorgente, come Discord o OBS. Poi aggiunge collegamenti dalle porte monitor del sink interno alle porte di ingresso di quei flussi (`pw-link`).
 4. I collegamenti vengono aggiornati a ogni cambiamento del grafo, quindi le app che iniziano o smettono di registrare vengono seguite automaticamente. All'uscita, i collegamenti e il sink vengono rimossi.
+5. Il sink interno non deve mai diventare la tua uscita predefinita, altrimenti l'audio del desktop (giochi, browser) finirebbe nella chiamata. Se il sistema lo sceglie (per esempio quando si spegne la tua unica cuffia), PoundSad torna all'uscita precedente. Finché non c'è nessun'altra uscita non invia suoni nel microfono e te lo segnala una volta.
 
 La tua voce passa dai filtri come sempre, e i suoni vengono aggiunti dopo. Non c'è un dispositivo virtuale in più da selezionare, quindi la sorgente predefinita non cambia. L'audio di Qt usa il backend PulseAudio tramite pipewire-pulse (`QT_AUDIO_BACKEND=pulseaudio`), perché altrimenti l'opzione "elabora tutte le uscite" di Easy Effects catturerebbe il flusso destinato al microfono.
 
@@ -477,6 +484,7 @@ Altri dettagli per chi contribuisce: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md
 - La sorgente microfono in PoundSad deve essere quella da cui registra la tua app. Controlla il dispositivo di ingresso in Discord, OBS, ecc. La riga di stato dovrebbe dire *Attivo su: &lt;app&gt;*. Se dice *Nessuna app sta registrando*, l'app usa un'altra sorgente o non sta registrando in quel momento.
 - La **soppressione del rumore Krisp** di Discord può eliminare i suoni come se fossero "rumore". Disattivala in Voce e video → Soppressione del rumore.
 - Controlla il volume del microfono in PoundSad e che *Suona nel microfono* sia attivo.
+- Se PoundSad dice *Nessuna uscita audio disponibile*, collega o accendi un dispositivo di uscita (cuffie, casse). L'invio dei suoni riprende da solo.
 
 **Una scorciatoia non fa niente**
 - Le scorciatoie globali richiedono **KDE Plasma** (KGlobalAccel). Sugli altri desktop i controlli delle scorciatoie indicano che non sono disponibili su questo sistema.
@@ -499,7 +507,7 @@ Altri dettagli per chi contribuisce: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md
 - Le scorciatoie globali funzionano solo con KDE. Non c'è ancora un'alternativa per GNOME o per il portale XDG GlobalShortcuts.
 - Provato solo su KDE Plasma 6 / Wayland / Bazzite. X11 e gli altri desktop non sono stati provati.
 - Serve pipewire-pulse (`pactl`). Un sistema con solo PulseAudio non è supportato.
-- `install.sh` e la voce di avvio automatico eseguono `python3 -m soundboard` dalla cartella clonata con il `python3` di sistema. Non c'è ancora un pacchetto.
+- `install.sh` e la voce di avvio automatico eseguono `python3 -m soundboard` dalla cartella clonata, con il `python3` di sistema salvo `PYTHON=` (installazione) o un venv (avvio automatico). Non c'è ancora un pacchetto.
 
 [↑ Torna su](#top)
 
@@ -572,6 +580,6 @@ Segnalazioni e pull request sono benvenute. Per favore limita le dipendenze alla
 
 ### Avvertenze
 
-PoundSad è un progetto indipendente. Non è affiliato né approvato da Soundpad, Voicemod, uwupad o da altri prodotti o siti citati qui. I link `soundpad://` "Aggiungi a Soundpad" sono supportati solo per compatibilità con i siti che li offrono.
+PoundSad è un progetto indipendente. Non è affiliato né approvato da alcun prodotto o sito citato qui. I link `soundpad://` sono supportati solo per compatibilità con i siti che li offrono.
 
 [↑ Torna su](#top)

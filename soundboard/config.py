@@ -10,7 +10,9 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import math
 import os
+import sys
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -126,11 +128,19 @@ def effective_download_dir(settings) -> Path:
 def _clamp_volume(value, default: float) -> float:
     try:
         v = float(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return default
-    if v != v:  # NaN
+    if not math.isfinite(v):  # NaN, +-Infinity
         return default
     return min(1.0, max(0.0, v))
+
+
+def _is_finite(value) -> bool:
+    """False for NaN, +-Infinity and ints too large for a float (e.g. 400 digits)."""
+    try:
+        return math.isfinite(value)
+    except OverflowError:
+        return False
 
 
 EDIT_FIELDS = ("trim_start_ms", "trim_end_ms", "fade_in_ms", "fade_out_ms", "gain_db", "normalize")
@@ -147,13 +157,13 @@ def _edit_value(key: str, value, current):
                                  field="normalize", value=repr(value)))
         return value
     if key == "gain_db":
-        if isinstance(value, bool) or not isinstance(value, (int, float)) or value != value:
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not _is_finite(value):
             raise ValueError(tr("Invalid gain: {value}", value=repr(value)))
         lo, hi = EDIT_GAIN_RANGE
         return round(min(hi, max(lo, float(value))), 2)
     if key == "trim_end_ms" and value is None:
         return None
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or value != value:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not _is_finite(value):
         raise ValueError(tr("Invalid value for {field}: {value}", field=key, value=repr(value)))
     v = int(round(value))
     if v < 0:
@@ -171,7 +181,7 @@ def _edits_from_json(entry: dict) -> dict:
     for key, default in defaults.items():
         try:
             out[key] = _edit_value(key, entry.get(key, default), default)
-        except ValueError:
+        except (ValueError, OverflowError):
             out[key] = default
     if out["trim_end_ms"] is not None and out["trim_end_ms"] - out["trim_start_ms"] < 50:
         out["trim_start_ms"], out["trim_end_ms"] = 0, None
@@ -254,6 +264,15 @@ def _coerce_setting(name: str, value, *, strict: bool):
 
 
 _SETTINGS_FIELDS = tuple(f.name for f in dataclasses.fields(Settings))
+_SOUND_FIELDS = frozenset(f.name for f in dataclasses.fields(Sound))
+
+
+def _with_extras(known: dict, extras: dict | None) -> dict:
+    """``known`` plus the unknown keys a newer version wrote (known keys always win)."""
+    if extras:
+        for key, value in extras.items():
+            known.setdefault(key, value)
+    return known
 
 
 class Library(QObject):
@@ -277,7 +296,14 @@ class Library(QObject):
         self._sounds: list[Sound] = []
         self.settings = Settings()
         self._extra: dict = {}           # unknown top-level keys, preserved on save
+        # Forward compatibility: keys written by a newer version, kept as they are and saved back.
+        self._settings_extra: dict = {}  # unknown keys of "settings"
+        self._sound_extra: dict[str, dict] = {}   # sound id -> unknown keys of that sound entry
+        self._file_version = CONFIG_VERSION       # "version" of the file, if newer than ours
         self._dirty = False
+        # True when an existing config.json could not be read (I/O error, not a parse error):
+        # this session must never overwrite it with the (empty) library it got.
+        self._read_only = False
 
         self._save_timer = QTimer(self)
         self._save_timer.setSingleShot(True)
@@ -490,6 +516,7 @@ class Library(QObject):
         s = self._require(sound_id)
         self._remove_icon_file(s)
         self._sounds.remove(s)
+        self._sound_extra.pop(s.id, None)
         self._changed_sounds()
 
     def move_sound(self, sound_id: str, new_index: int) -> None:
@@ -537,6 +564,9 @@ class Library(QObject):
         self._save_timer.stop()
         if not self._dirty:
             return
+        if self._read_only:
+            self._dirty = False
+            return
         self._dirty = False
         try:
             self._write()
@@ -546,9 +576,10 @@ class Library(QObject):
 
     def _to_json(self) -> dict:
         data = dict(self._extra)
-        data["version"] = CONFIG_VERSION
-        data["settings"] = dataclasses.asdict(self.settings)
-        data["sounds"] = [dataclasses.asdict(s) for s in self._sounds]
+        data["version"] = max(CONFIG_VERSION, self._file_version)
+        data["settings"] = _with_extras(dataclasses.asdict(self.settings), self._settings_extra)
+        data["sounds"] = [_with_extras(dataclasses.asdict(s), self._sound_extra.get(s.id))
+                          for s in self._sounds]
         return data
 
     def _write(self) -> None:
@@ -569,7 +600,17 @@ class Library(QObject):
                 data = json.load(fh)
             if not isinstance(data, dict):
                 raise ValueError("top-level JSON is not an object")
-        except (OSError, ValueError, UnicodeDecodeError) as exc:
+        except FileNotFoundError:
+            return
+        except OSError as exc:
+            # Permission/I/O error: the file may be perfectly fine, so leave it alone and do
+            # not let this session replace it with an empty library.
+            self._read_only = True
+            print(f"soundboard: could not read the configuration {self._file} ({exc}); "
+                  "it was left untouched and changes made in this session will NOT be saved",
+                  file=sys.stderr)
+            return
+        except (ValueError, UnicodeDecodeError, RecursionError) as exc:
             self._backup_corrupt(exc)
             return
 
@@ -580,15 +621,33 @@ class Library(QObject):
                 if key in settings:
                     values[key] = _coerce_setting(key, settings[key], strict=False)
             self.settings = Settings(**values)
+            self._settings_extra = {k: v for k, v in settings.items() if k not in _SETTINGS_FIELDS}
 
         seen: set[str] = set()
-        for entry in data.get("sounds") or []:
+        sounds = data.get("sounds")
+        for entry in sounds if isinstance(sounds, list) else []:
             sound = self._sound_from_json(entry, seen)
             if sound is not None:
+                stored_icon = entry.get("icon")
+                if sound.icon is None and isinstance(stored_icon, str) and stored_icon:
+                    # Stored absolute path gone (config copied to another home, XDG_CONFIG_HOME
+                    # changed): use the icon set_icon() keeps in this config's icons dir.
+                    local = self._icons_dir / f"{sound.id}.png"
+                    if local.is_file():
+                        sound.icon = str(local)
                 seen.add(sound.id)
                 self._sounds.append(sound)
+                extra = {k: v for k, v in entry.items() if k not in _SOUND_FIELDS}
+                if extra:
+                    self._sound_extra[sound.id] = extra
 
         self._extra = {k: v for k, v in data.items() if k not in ("version", "settings", "sounds")}
+        version = data.get("version")
+        if isinstance(version, int) and not isinstance(version, bool) and version > CONFIG_VERSION:
+            self._file_version = version
+            print(f"soundboard: {self._file} was written by a newer version (format {version}, "
+                  f"this one knows {CONFIG_VERSION}); settings it doesn't know are kept as they are",
+                  file=sys.stderr)
 
     @staticmethod
     def _sound_from_json(entry, seen: set[str]) -> Sound | None:
@@ -636,7 +695,12 @@ class Library(QObject):
             os.replace(self._file, backup)
             print(f"soundboard: unreadable configuration ({exc}); moved to {backup}")
         except OSError as err:
-            print(f"soundboard: unreadable configuration ({exc}); backup failed: {err}")
+            # Never write an empty library over a file that could not be moved aside.
+            self._read_only = True
+            print(f"soundboard: unreadable configuration ({exc}); backup failed: {err}; "
+                  "it was left untouched and changes made in this session will NOT be saved",
+                  file=sys.stderr)
+            return
         self._dirty = True
         self.flush()
 

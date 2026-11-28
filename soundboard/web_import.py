@@ -1,12 +1,12 @@
 """Import sounds from the web: ``soundpad://sound/url/<url>`` links and plain http(s) URLs.
 
-Sites such as uwupad.me offer an "Aggiungi a Soundpad" button that ends in a
+Sites such as uwupad.me offer an add button that ends in a
 ``soundpad://sound/url/<http(s) url>`` link. The inner URL is downloaded into the download
 folder (``config.effective_download_dir``) and added to the library.
 
 Only http/https sources are ever fetched (also across redirects). Downloads are limited in size,
-time and concurrency, written to a ``.part`` file and renamed when complete, and never
-overwrite an existing file.
+time (inactivity and total duration) and concurrency, written to a ``.part`` file and renamed
+when complete, and never overwrite an existing file.
 """
 from __future__ import annotations
 
@@ -26,6 +26,7 @@ from .i18n import tr
 
 MAX_BYTES = 100 * 1024 * 1024
 TIMEOUT_MS = 60_000          # no data for this long -> abort
+TOTAL_TIMEOUT_MS = 10 * 60_000   # whole download (redirects and retries included) -> abort
 MAX_CONCURRENT = 3
 MAX_REDIRECTS = 10
 MAX_NAME_CHARS = 120
@@ -119,7 +120,7 @@ def _decode_rfc5987(value: str) -> str | None:
     charset, _lang, encoded = parts
     try:
         return unquote_to_bytes(encoded).decode(charset.strip() or "utf-8", errors="replace")
-    except LookupError:
+    except (LookupError, UnicodeError):  # unknown charset, or one like "idna"/"undefined"
         return unquote_to_bytes(encoded).decode("utf-8", errors="replace")
 
 
@@ -264,6 +265,7 @@ class _Job:
     timed_out: bool = False
     done: bool = False
     timer: QTimer | None = None
+    deadline: QTimer | None = None   # overall limit (a slow trickle keeps resetting `timer`)
 
 
 class WebImporter(QObject):
@@ -274,11 +276,13 @@ class WebImporter(QObject):
     failed = Signal(str)           # translated message
 
     def __init__(self, library, parent=None, *, max_bytes: int = MAX_BYTES,
-                 timeout_ms: int = TIMEOUT_MS, max_concurrent: int = MAX_CONCURRENT):
+                 timeout_ms: int = TIMEOUT_MS, max_concurrent: int = MAX_CONCURRENT,
+                 total_timeout_ms: int = TOTAL_TIMEOUT_MS):
         super().__init__(parent)
         self.library = library
         self.max_bytes = int(max_bytes)
         self.timeout_ms = int(timeout_ms)
+        self.total_timeout_ms = int(total_timeout_ms)
         self.max_concurrent = max(1, int(max_concurrent))
         self._nam = QNetworkAccessManager(self)
         self._queue: deque[_Job] = deque()
@@ -324,6 +328,11 @@ class WebImporter(QObject):
             job.timer.setSingleShot(True)
             job.timer.setInterval(self.timeout_ms)
             job.timer.timeout.connect(lambda j=job: self._on_timeout(j))
+            job.deadline = QTimer(self)
+            job.deadline.setSingleShot(True)
+            job.deadline.setInterval(self.total_timeout_ms)
+            job.deadline.timeout.connect(lambda j=job: self._on_deadline(j))
+            job.deadline.start()
             self._request(job, job.origin)
 
     def _request(self, job: _Job, url: QUrl) -> None:
@@ -366,6 +375,19 @@ class WebImporter(QObject):
             return
         job.timed_out = True
         self._finish(job, self._timeout_message(job))
+
+    def _on_deadline(self, job: _Job) -> None:
+        if job.done:
+            return
+        job.timed_out = True
+        total_s = max(1, self.total_timeout_ms // 1000)
+        if total_s >= 60:
+            msg = tr("«{name}»: download failed, it took too long (over {minutes} min).",
+                     name=job.display, minutes=total_s // 60)
+        else:
+            msg = tr("«{name}»: download failed, it took too long (over {seconds} s).",
+                     name=job.display, seconds=total_s)
+        self._finish(job, msg)
 
     def _on_meta(self, job: _Job, reply: QNetworkReply) -> None:
         if job.done or reply is not job.reply:
@@ -547,6 +569,10 @@ class WebImporter(QObject):
             job.timer.stop()
             job.timer.deleteLater()
             job.timer = None
+        if job.deadline is not None:
+            job.deadline.stop()
+            job.deadline.deleteLater()
+            job.deadline = None
         reply, job.reply = job.reply, None
         if reply is not None and reply.isRunning():
             reply.abort()

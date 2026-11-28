@@ -63,6 +63,12 @@ def format_duration(ms: int | None) -> str:
 
 # --- Model ------------------------------------------------------------------
 
+def _duration_key(s) -> tuple:
+    """What the shown duration depends on: the file and the trim (fades/gain don't change it).
+    Sounds are edited in place, so the model keeps these values, not the objects."""
+    return (s.path, s.trim_start_ms, s.trim_end_ms)
+
+
 class SoundModel(QAbstractListModel):
     """Flat list model over library.sounds, plus playing state from the engine."""
 
@@ -77,6 +83,7 @@ class SoundModel(QAbstractListModel):
         except Exception:
             self._playing = set()
         self._durations: dict[str, int] = {}
+        self._dur_keys = {s.id: _duration_key(s) for s in self._sounds}
         self._dur_timer = QTimer(self)
         self._dur_timer.setInterval(1500)
         self._dur_timer.timeout.connect(self._poll_durations)
@@ -179,7 +186,10 @@ class SoundModel(QAbstractListModel):
             self._playing &= set(self._rows)
             self.endResetModel()
         # paths may have changed: forget durations of sounds that are gone or edited
-        self._durations = {k: v for k, v in self._durations.items() if k in self._rows}
+        keys = {s.id: _duration_key(s) for s in new}
+        self._durations = {k: v for k, v in self._durations.items()
+                           if k in keys and keys[k] == self._dur_keys.get(k)}
+        self._dur_keys = keys
         self._dur_idle_ticks = 0
         self._poll_durations()
 

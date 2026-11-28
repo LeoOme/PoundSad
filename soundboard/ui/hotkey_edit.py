@@ -7,8 +7,8 @@ Capture rules (HotkeyEdit):
   already bound reach us instead of firing;
 - Esc cancels, Backspace/Delete clears the binding, modifier-only presses just update the preview;
 - the first non-modifier key, with the modifiers held, is validated and committed;
-- focus-out, window deactivation, hide and destruction cancel; every exit path calls
-  ``set_capturing(False)`` exactly once.
+- focus-out, window deactivation, hide, destruction and the controller's 15 s safety unblock
+  (``capture_timed_out``) cancel; every exit path calls ``set_capturing(False)`` exactly once.
 """
 from __future__ import annotations
 
@@ -75,6 +75,13 @@ _SHIFT_OK = {
     )
 }
 _LONE_CONTROL_KEYS = {int(Qt.Key_Return), int(Qt.Key_Enter), int(Qt.Key_Tab), int(Qt.Key_Backspace)}
+# Keys refused (not just warned about) without Ctrl/Alt/Meta: they drive the keyboard navigation of
+# every app, including this one (Tab to a field, Enter/Space to start capturing). Plain Esc and
+# Backspace never reach the check (they cancel / clear the capture); their Shift variants do.
+_LONE_REFUSED_KEYS = {
+    int(k) for k in (Qt.Key_Return, Qt.Key_Enter, Qt.Key_Tab, Qt.Key_Backtab, Qt.Key_Space,
+                     Qt.Key_Escape, Qt.Key_Backspace)
+}
 
 _MOD_ORDER = (  # same order as QKeySequence's portable text
     (Qt.MetaModifier, "Meta"),
@@ -146,6 +153,19 @@ def lone_key_warning(text: str | None) -> str | None:
     if key in _LONE_CONTROL_KEYS:
         return lone_control_warning_text()
     return None
+
+
+def lone_key_refused(text: str | None) -> bool:
+    """True for Enter/Tab/Space/Esc/Backspace without Ctrl/Alt/Meta (Shift doesn't count):
+    the capture refuses them instead of only warning. Keypad keys (Num+Enter) stay allowed, like
+    every other numpad key: a numpad is a common soundboard keyboard."""
+    kc = _combination(text)
+    if kc is None:
+        return False
+    if kc.keyboardModifiers() & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier
+                                 | Qt.KeypadModifier):
+        return False
+    return int(kc.key()) in _LONE_REFUSED_KEYS
 
 
 _MOD_KEY_FLAGS = {
@@ -254,6 +274,10 @@ class HotkeyBridge(QObject):
                 hotkeys.status_changed.connect(self.changed)
             except AttributeError:
                 pass
+            try:
+                hotkeys.capture_timed_out.connect(self._on_capture_timed_out)
+            except AttributeError:
+                pass
 
     # --- state
     def available(self) -> bool:
@@ -336,6 +360,8 @@ class HotkeyBridge(QObject):
         other = self.system_conflict(hotkey)
         if other:
             return ("error", tr("Already used by KDE/an app: {owner}", owner=other))
+        if lone_key_refused(hotkey):
+            return ("error", lone_key_warning(hotkey) or lone_control_warning_text())
         warn = lone_key_warning(hotkey)
         if warn:
             return ("warn", warn)
@@ -354,6 +380,17 @@ class HotkeyBridge(QObject):
         self._capturers.discard(id(owner))
         if not self._capturers:
             self._set_capturing(False)
+
+    def _on_capture_timed_out(self) -> None:
+        """KDE shortcuts were unblocked by the safety net: a key bound in KDE would now fire its
+        action instead of reaching the widget, so end the capture as if Esc was pressed."""
+        cur = _active_capture
+        if cur is not None and id(cur) in self._capturers:
+            try:
+                cur.cancel_capture()
+            except RuntimeError:
+                pass
+        self._capturers.clear()   # the controller is already unblocked
 
     def _set_capturing(self, on: bool) -> None:
         if self.hotkeys is None:

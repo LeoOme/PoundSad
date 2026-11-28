@@ -695,8 +695,10 @@ class MainWindow(QMainWindow):
         else:
             view = self.current_view()
             prev = self.views.currentWidget()
-            if prev is not view and self._selected_id:
-                # select before showing: a focused view with no current item would pick row 0
+            if self._selected_id and (prev is not view or not view.currentIndex().isValid()):
+                # select before showing: a focused view with no current item would pick row 0;
+                # a model reset (sound added/removed) also drops the current item, while the
+                # detail panel still shows it (Enter/Space/Del would do nothing)
                 view.select_sound(self._selected_id)
             self.views.setCurrentWidget(view)
             view.set_animating(self.model.any_playing())
@@ -894,9 +896,11 @@ class MainWindow(QMainWindow):
             act = menu.addAction(symbol_icon("plus", theme.TEXT_DIM), tr("Add sounds…"))
             act.triggered.connect(self.add_sounds)
             menu.exec(global_pos)
+            menu.deleteLater()
             return
         s = self.library.get(sound_id)
         if s is None:
+            menu.deleteLater()
             return
         self._selected_id = sound_id
         self.detail.set_sound(sound_id)
@@ -918,18 +922,23 @@ class MainWindow(QMainWindow):
         a = menu.addAction(symbol_icon("trash", theme.DANGER), tr("Delete sound"))
         a.triggered.connect(lambda: self.delete_sound(sound_id))
         menu.exec(global_pos)
+        menu.deleteLater()
 
     def edit_sound(self, sound_id: str) -> None:
         if self.library.get(sound_id) is None:
             return
-        EditSoundDialog(self.library, self.engine, sound_id, self).exec()
+        dlg = EditSoundDialog(self.library, self.engine, sound_id, self)
+        dlg.exec()
+        dlg.deleteLater()   # parented to the window: would otherwise live as long as it
 
     def open_editor(self, sound_id: str) -> None:
         """Audio editor (trim, fades, gain, normalize) for one sound; modal."""
         if self.library.get(sound_id) is None:
             return
         from .editor import AudioEditorDialog
-        AudioEditorDialog(self.library, self.engine, sound_id, self).exec()
+        dlg = AudioEditorDialog(self.library, self.engine, sound_id, self)
+        dlg.exec()
+        dlg.deleteLater()   # parented to the window: would keep its waveform peaks alive
 
     def change_icon(self, sound_id: str) -> None:
         path = choose_image(self)

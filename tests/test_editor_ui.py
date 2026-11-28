@@ -488,6 +488,13 @@ check("context menu has 'Modifica audio…'", "Modifica audio…" in seen_action
 check("context menu opens the editor", opened == [sid, other], str(opened))
 check("opening the editor from the window never plays", not eng.preview_calls
       and not [c for c in eng.calls if c[0] == "trigger"])
+from PySide6.QtCore import QCoreApplication, QEvent  # noqa: E402
+QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+pump(0.05)
+check("closed editors and context menus are deleted (not kept as window children)",
+      not w.findChildren(AudioEditorDialog) and not [m for m in w.findChildren(QMenu) if m.parent() is w],
+      f"{len(w.findChildren(AudioEditorDialog))} editors, "
+      f"{len([m for m in w.findChildren(QMenu) if m.parent() is w])} menus")
 w.close()
 
 # --- real WaveformLoader, if available ------------------------------------------------------------------
