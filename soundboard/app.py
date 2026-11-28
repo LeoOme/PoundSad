@@ -80,6 +80,7 @@ class Components:
     hotkeys: object = None
     tray: object = None
     server: object = None
+    import_server: object = None   # local import socket (import_server.py), started by launch()
 
     _done: bool = False
 
@@ -174,6 +175,11 @@ class Components:
         except Exception:
             pass
         try:
+            if self.import_server is not None:
+                self.import_server.shutdown()  # socket removed, copy in progress aborted
+        except Exception:
+            pass
+        try:
             if self.hotkeys is not None:
                 # unblocks global shortcuts; keeps the bindings but marks them inactive
                 self.hotkeys.shutdown()
@@ -265,6 +271,30 @@ def _wire_importer(importer, window) -> None:
 
     importer.finished.connect(on_finished)
     importer.failed.connect(lambda msg: window.show_message(msg, "error"))
+
+
+def _start_import_server(parts: Components):
+    """Local import socket for other apps (Nagare...): docs/IMPORT_PROTOCOL.md."""
+    from .import_server import ImportServer
+    srv = ImportServer(parts.library, parts.window)
+    window = parts.window
+
+    def on_imported(sound_id: str, name: str, source: str, show: bool) -> None:
+        if source:
+            window.show_message(tr("Added from {source}: {name}", source=source, name=name), "info")
+        else:
+            window.show_message(tr("Added: {name}", name=name), "info")
+        window.select_sound(sound_id)
+        if show:
+            if parts.tray is not None:
+                parts.tray.show_window()
+            else:
+                _raise_window(window)
+
+    srv.imported.connect(on_imported)
+    srv.failed.connect(lambda msg: window.show_message(msg, "error"))
+    srv.start()
+    return srv
 
 
 def _raise_window(window) -> None:
@@ -409,6 +439,8 @@ def launch(app: QApplication, *, uri: str | None = None, minimized: bool = False
 
     parts = build(config_path, start_router=start_router)
     parts.server = _listen_for_instances(parts)  # parented to the window
+    if not _env_flag("SOUNDBOARD_NO_IMPORT_SERVER"):
+        parts.import_server = _start_import_server(parts)
     parts.tray = TrayController(parts.library, parts.engine, parts.window, parts.request_quit,
                                 available=tray_available)
     QShortcut(QKeySequence("Ctrl+Q"), parts.window,

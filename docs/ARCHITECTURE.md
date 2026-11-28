@@ -30,6 +30,8 @@ soundboard/
   pipewire_router.py   internal null sink, graph monitoring, links into recording apps
   hotkeys.py           KDE KGlobalAccel over D-Bus, kept in sync with the Library
   web_import.py        soundpad:// and http(s) downloads into the library
+  import_server.py     local import socket: other apps (Nagare...) hand over files on disk
+  import_client.py     stdlib-only client of that socket (+ small CLI), copyable by other apps
   waveform.py          asynchronous waveform peaks for the editor (ffmpeg)
   tray.py              system tray icon, close to tray, --minimized start
   autostart.py         XDG autostart entry (no Qt; also a small CLI used by install.sh)
@@ -344,6 +346,26 @@ field differs from the defaults.
   `library.add_sound(path, name=<stem>)` is called, and the window selects the new sound.
 - `install.sh` registers the app as the `x-scheme-handler/soundpad` handler. The browser starts
   `python3 -m soundboard <uri>`, which forwards it to the running instance.
+
+## Import socket (`import_server.py`)
+
+Other programs of the same user hand PoundSad a file that is already on disk. The protocol is
+specified in [IMPORT_PROTOCOL.md](IMPORT_PROTOCOL.md); this section covers the implementation.
+
+- **Socket:** `ImportServer` listens on `$XDG_RUNTIME_DIR/poundsad/import.sock` (path from
+  `import_client.socket_path()`). It is started by `app.launch()` after the single-instance socket
+  and stopped in `Components.shutdown()`. `SOUNDBOARD_NO_IMPORT_SERVER=1` turns it off.
+- **Access:** the folder is `0700` and the socket `0600`. Peers are checked with `SO_PEERCRED`. A
+  socket left by a crash is replaced; a live one is never taken over.
+- **Requests:** JSON lines are parsed and validated in the GUI thread. The file work (stat checks,
+  copy through `.part`, hard link for `move` on the same filesystem) runs in a single
+  `ThreadPoolExecutor` worker. Results come back through a queued signal, and
+  `library.add_sound()` runs only in the GUI thread. With `move`, the source is deleted only after
+  the sound has been added. If adding fails, a copy is removed.
+- **UI:** `imported(id, name, source, show)` shows the "Added from …" toast and selects the sound;
+  `failed(message)` shows an error toast.
+- **Shutdown:** a copy in progress is cancelled and its `.part` removed. Imports that already
+  finished are still added, so no copied file is left out of the library.
 
 ## Tray and autostart
 

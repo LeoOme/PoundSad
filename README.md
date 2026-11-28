@@ -39,6 +39,7 @@ PoundSad is a PySide6 desktop app for PipeWire. Your friends on Discord hear the
 - **Global shortcuts** through KDE's KGlobalAccel: play and stop per sound, and *Stop all*. They work while a game or another window has focus. Keys already used by KDE or another app are refused, never stolen.
 - **Non-destructive audio editor:** waveform with zoom, trim handles, fade in/out, gain, normalize, a preview that plays only in your headphones (never into the mic), and export to mp3 / ogg / opus / wav / flac / m4a. The original file is never modified.
 - **Web import:** the add buttons on sites like [uwupad.me](https://uwupad.me) open `soundpad://` links, which PoundSad handles. You can also drag a link to an audio file from your browser into the window. Downloads go to a folder you choose.
+- **Import from other apps:** programs such as the [Nagare](https://github.com/ilkebabbaro/nagare) browser extension can send their downloads straight into PoundSad through a local socket. See [Receiving files from other apps](#en-import-api).
 - **Tray icon**, close to tray, and optional start at login (minimized to the tray).
 - **Single instance:** opening a link or launching the app again brings the running window forward.
 - **English and Italian UI.** It follows your desktop language, or you can pick one in Settings.
@@ -163,6 +164,20 @@ Run `./install.sh` once. On a site like [uwupad.me](https://uwupad.me), click th
 
 Downloads go to `~/Music/soundboard` by default (your XDG music folder). You can change this in Settings → Downloads. Only http/https URLs are downloaded, up to 100 MB and 10 minutes per download, without overwriting existing files.
 
+<a id="en-import-api"></a>
+
+#### Receiving files from other apps
+
+While PoundSad is running, other programs of your user can hand it files that are already on disk. They do it through a local socket in `$XDG_RUNTIME_DIR/poundsad/`. The [Nagare](https://github.com/ilkebabbaro/nagare) browser extension, which downloads audio and video from YouTube and Instagram, can use it to send a download straight into your sound board. By default the file is copied into your sound folder. The sound is then added and selected, and a notice says where it came from.
+
+To try it from a terminal, run this in the project folder:
+
+```sh
+python3 -m soundboard.import_client ~/Downloads/clip.mp3
+```
+
+The protocol, for developers of other apps, is in [docs/IMPORT_PROTOCOL.md](docs/IMPORT_PROTOCOL.md).
+
 #### Tray and start at login
 
 Closing the window keeps PoundSad running in the tray (configurable), so shortcuts keep working. To quit, use **Quit** in the tray menu or press Ctrl+Q. Logging out, closing the terminal it was started from, or Ctrl+C there also quit cleanly (the internal sink, its links and the shortcuts are always removed). Launching PoundSad again while it is still starting brings up the same instance instead of a second one. In Settings → Startup you can enable **Start at login**, which writes an XDG autostart entry, and choose to start minimized to the tray.
@@ -254,6 +269,8 @@ soundboard/            the application package (python3 -m soundboard)
   pipewire_router.py   internal sink + links into recording apps
   hotkeys.py           KDE KGlobalAccel integration
   web_import.py        soundpad:// and http(s) downloads
+  import_server.py     local socket that receives files from other apps
+  import_client.py     client of that socket (standard library only)
   waveform.py          waveform peaks for the editor
   tray.py, autostart.py
   i18n.py, locales/    translations
@@ -328,6 +345,7 @@ Le schermate sono [in cima alla pagina](#top) e nella [sezione inglese](#english
 - **Scorciatoie globali** tramite KGlobalAccel di KDE: riproduci e ferma per ogni suono, più *Ferma tutto*. Funzionano anche mentre un gioco o un'altra finestra è in primo piano. I tasti già usati da KDE o da altre app vengono rifiutati, mai rubati.
 - **Editor audio non distruttivo:** forma d'onda con zoom, maniglie di taglio, dissolvenza in entrata e in uscita, amplificazione, normalizzazione, anteprima solo in cuffia (mai nel microfono) ed esportazione in mp3 / ogg / opus / wav / flac / m4a. Il file originale non viene mai modificato.
 - **Importazione dal web:** i pulsanti per aggiungere i suoni di siti come [uwupad.me](https://uwupad.me) aprono link `soundpad://`, che PoundSad gestisce. Puoi anche trascinare nella finestra un link a un file audio dal browser. I download finiscono in una cartella a tua scelta.
+- **Importazione da altre app:** programmi come l'estensione per browser [Nagare](https://github.com/ilkebabbaro/nagare) possono mandare i loro download direttamente a PoundSad tramite un socket locale. Vedi [Ricevere file da altre app](#it-import-api).
 - **Icona nell'area di notifica**, chiusura nell'area di notifica e avvio all'accesso facoltativo (ridotto a icona).
 - **Istanza singola:** aprendo un link o rilanciando l'app, la finestra già aperta torna in primo piano.
 - **Interfaccia in italiano e in inglese.** Segue la lingua del desktop, oppure puoi sceglierla nelle Impostazioni.
@@ -452,6 +470,20 @@ Lancia `./install.sh` una volta. Su un sito come [uwupad.me](https://uwupad.me) 
 
 I download finiscono in `~/Musica/soundboard` (la cartella Musica XDG). Puoi cambiarla in Impostazioni → Download. Vengono scaricati solo URL http/https, fino a 100 MB e 10 minuti per download, senza sovrascrivere i file esistenti.
 
+<a id="it-import-api"></a>
+
+#### Ricevere file da altre app
+
+Mentre PoundSad è aperto, altri programmi del tuo utente possono passargli file che sono già sul disco. Lo fanno tramite un socket locale in `$XDG_RUNTIME_DIR/poundsad/`. L'estensione per browser [Nagare](https://github.com/ilkebabbaro/nagare), che scarica audio e video da YouTube e Instagram, può usarlo per mandare un download direttamente nella tua soundboard. Di norma il file viene copiato nella tua cartella dei suoni. Il suono viene poi aggiunto e selezionato, e un avviso dice da dove arriva.
+
+Per provarlo dal terminale, lancia questo nella cartella del progetto:
+
+```sh
+python3 -m soundboard.import_client ~/Scaricati/clip.mp3
+```
+
+Il protocollo, per chi sviluppa altre app, è in [docs/IMPORT_PROTOCOL.md](docs/IMPORT_PROTOCOL.md) (in inglese).
+
 #### Area di notifica e avvio all'accesso
 
 Chiudendo la finestra PoundSad resta attivo nell'area di notifica (configurabile), così le scorciatoie continuano a funzionare. Per uscire usa **Esci** nel menu dell'icona oppure Ctrl+Q. Anche il logout, la chiusura del terminale da cui è stato avviato o Ctrl+C lì chiudono l'app in modo pulito (il sink interno, i suoi collegamenti e le scorciatoie vengono sempre rimossi). Rilanciando PoundSad mentre si sta ancora avviando torna in primo piano la stessa istanza, invece di aprirne una seconda. In Impostazioni → Avvio puoi attivare **Avvia all'accesso**, che crea una voce di avvio automatico XDG, e scegliere di partire ridotto nell'area di notifica.
@@ -543,6 +575,8 @@ soundboard/            il pacchetto dell'app (python3 -m soundboard)
   pipewire_router.py   sink interno + collegamenti alle app che registrano
   hotkeys.py           integrazione con KGlobalAccel di KDE
   web_import.py        download soundpad:// e http(s)
+  import_server.py     socket locale che riceve file da altre app
+  import_client.py     client di quel socket (solo libreria standard)
   waveform.py          picchi della forma d'onda per l'editor
   tray.py, autostart.py
   i18n.py, locales/    traduzioni
