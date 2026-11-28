@@ -4,11 +4,12 @@ import os
 import sys
 import tempfile
 
-from _util import check, pump, summary
+from _util import check, make_tone, pump, summary
 
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
 os.environ["XDG_CONFIG_HOME"] = tempfile.mkdtemp()
 from PySide6.QtCore import QPoint, Qt  # noqa: E402
+from PySide6.QtGui import QKeySequence  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
@@ -93,5 +94,87 @@ eng.stop_all(); pump(0.05); eng.calls.clear()
 real_dclick(L.viewport(), br); pump(0.05)
 acts = [c for c in eng.calls if c[0] in ("trigger", "stop")]
 check("list play button: double click = one action", len(acts) == 1, str(acts))
+
+# keyboard-only capture: unmodified Enter/Tab/Space (navigation keys) are refused, not registered
+w.select_sound(ids[0]); pump(0.1)
+edit = w.detail.hotkey_edit("hotkey_play")
+feedback = []
+edit.feedback.connect(lambda text, level: feedback.append(level))
+for key, mods in ((Qt.Key_Return, Qt.NoModifier), (Qt.Key_Enter, Qt.KeypadModifier),
+                  (Qt.Key_Tab, Qt.NoModifier), (Qt.Key_Backtab, Qt.ShiftModifier),
+                  (Qt.Key_Space, Qt.NoModifier), (Qt.Key_Escape, Qt.ShiftModifier)):
+    edit.setFocus(); pump(0.02)
+    QTest.keyClick(edit, Qt.Key_Return); pump(0.02)   # Enter on the focused field starts capture
+    started = edit.is_capturing()
+    feedback.clear()
+    QTest.keyClick(edit, key, mods); pump(0.02)
+    check(f"capture refuses lone {QKeySequence(int(key)).toString()} (mods {int(mods.value):#x})",
+          started and edit.is_capturing() and lib.get(ids[0]).hotkey_play is None
+          and feedback == ["error"], f"{lib.get(ids[0]).hotkey_play} {feedback}")
+    QTest.keyClick(edit, Qt.Key_Escape); pump(0.02)
+for key, mods, want, level in ((Qt.Key_Return, Qt.ControlModifier, "Ctrl+Return", []),
+                               (Qt.Key_F7, Qt.NoModifier, "F7", []),
+                               (Qt.Key_A, Qt.NoModifier, "A", ["warn"])):
+    edit.setFocus(); QTest.keyClick(edit, Qt.Key_Return); pump(0.02)
+    feedback.clear()
+    QTest.keyClick(edit, key, mods); pump(0.05)
+    check(f"capture accepts {want}", lib.get(ids[0]).hotkey_play == want and not edit.is_capturing()
+          and feedback == level, f"{lib.get(ids[0]).hotkey_play} {feedback}")
+    lib.update_sound(ids[0], hotkey_play=None); pump(0.02)
+check("set_capturing balanced after keyboard capture",
+      hk.capturing_calls.count(True) == hk.capturing_calls.count(False))
+
+# edit dialog: a failing icon must not leave the sound renamed (Cancel can't undo that)
+from soundboard.ui.dialogs import EditSoundDialog  # noqa: E402
+old_name = lib.get(ids[1]).name
+dlg = EditSoundDialog(lib, eng, ids[1], w)
+dlg._name.setText("Rinominato")
+dlg._icon_path, dlg._icon_changed = os.path.join(tempfile.mkdtemp(), "manca.png"), True
+dlg._on_save()
+check("bad icon: dialog stays open, nothing renamed", lib.get(ids[1]).name == old_name
+      and dlg.result() == 0 and dlg._path_warn.text())
+_set_icon = lib.set_icon
+lib.set_icon = lambda *_a: (_ for _ in ()).throw(OSError(28, "No space left on device"))
+dlg._on_save()
+lib.set_icon = _set_icon
+check("icon OSError shown, nothing renamed", lib.get(ids[1]).name == old_name
+      and "space" in dlg._path_warn.text(), dlg._path_warn.text())
+dlg._icon_changed = False
+dlg._on_save()
+check("save without icon change renames", lib.get(ids[1]).name == "Rinominato" and dlg.result() == 1)
+dlg.deleteLater()
+
+# durations: trimming or relinking a sound refreshes the cached duration
+from soundboard.ui.sound_views import DurationRole  # noqa: E402
+
+
+def shown_duration(sid):
+    return w.model.index(w.model.row_of(sid)).data(DurationRole)
+
+
+eng.durations[ids[2]] = 4000
+lib.update_sound(ids[2], gain_db=0.5); pump(0.05)
+check("duration known", shown_duration(ids[2]) == 4000, str(shown_duration(ids[2])))
+eng.durations[ids[2]] = 1000
+lib.update_sound(ids[2], trim_end_ms=1000); pump(0.05)
+check("trim refreshes the duration", shown_duration(ids[2]) == 1000, str(shown_duration(ids[2])))
+eng.durations[ids[2]] = 2500
+lib.update_sound(ids[2], path=make_tone(os.path.join(tempfile.mkdtemp(), "altro.wav"), 300, 0.2)); pump(0.05)
+check("relink refreshes the duration", shown_duration(ids[2]) == 2500, str(shown_duration(ids[2])))
+
+# adding/removing a sound keeps the selected sound current (Enter still plays it)
+for mode in ("grid", "list"):
+    w.set_view_mode(mode); pump(0.1)
+    v = w.current_view()
+    w.select_sound(ids[3]); v.setFocus(); pump(0.05)
+    new_id = lib.add_sound(make_tone(os.path.join(tempfile.mkdtemp(), "n.wav"), 500, 0.2), "Nuovo").id
+    pump(0.05)
+    check(f"{mode}: selection kept after add", v.current_sound_id() == ids[3], str(v.current_sound_id()))
+    eng.calls.clear()
+    QTest.keyClick(v, Qt.Key_Return); pump(0.05)
+    check(f"{mode}: Enter plays the selected sound after add", triggers() == [("trigger", ids[3])])
+    eng.stop_all(); pump(0.05)
+    lib.remove_sound(new_id); pump(0.05)
+    check(f"{mode}: selection kept after remove", v.current_sound_id() == ids[3])
 w.close()
 sys.exit(summary())

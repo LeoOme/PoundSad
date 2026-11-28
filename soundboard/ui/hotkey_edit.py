@@ -75,6 +75,13 @@ _SHIFT_OK = {
     )
 }
 _LONE_CONTROL_KEYS = {int(Qt.Key_Return), int(Qt.Key_Enter), int(Qt.Key_Tab), int(Qt.Key_Backspace)}
+# Keys refused (not just warned about) without Ctrl/Alt/Meta: they drive the keyboard navigation of
+# every app, including this one (Tab to a field, Enter/Space to start capturing). Plain Esc and
+# Backspace never reach the check (they cancel / clear the capture); their Shift variants do.
+_LONE_REFUSED_KEYS = {
+    int(k) for k in (Qt.Key_Return, Qt.Key_Enter, Qt.Key_Tab, Qt.Key_Backtab, Qt.Key_Space,
+                     Qt.Key_Escape, Qt.Key_Backspace)
+}
 
 _MOD_ORDER = (  # same order as QKeySequence's portable text
     (Qt.MetaModifier, "Meta"),
@@ -146,6 +153,17 @@ def lone_key_warning(text: str | None) -> str | None:
     if key in _LONE_CONTROL_KEYS:
         return lone_control_warning_text()
     return None
+
+
+def lone_key_refused(text: str | None) -> bool:
+    """True for Enter/Tab/Space/Esc/Backspace without Ctrl/Alt/Meta (Shift and keypad don't count):
+    the capture refuses them instead of only warning."""
+    kc = _combination(text)
+    if kc is None:
+        return False
+    if kc.keyboardModifiers() & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier):
+        return False
+    return int(kc.key()) in _LONE_REFUSED_KEYS
 
 
 _MOD_KEY_FLAGS = {
@@ -336,6 +354,8 @@ class HotkeyBridge(QObject):
         other = self.system_conflict(hotkey)
         if other:
             return ("error", tr("Already used by KDE/an app: {owner}", owner=other))
+        if lone_key_refused(hotkey):
+            return ("error", lone_key_warning(hotkey) or lone_control_warning_text())
         warn = lone_key_warning(hotkey)
         if warn:
             return ("warn", warn)
