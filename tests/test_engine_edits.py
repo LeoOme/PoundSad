@@ -125,6 +125,14 @@ def active_region(mono, thr_ratio=0.02, win=480):
     return idx[0] * win, (idx[-1] + 1) * win
 
 
+def _exc_of(fn):
+    try:
+        fn()
+    except Exception as exc:
+        return exc
+    return None
+
+
 def spin(pred, timeout: float) -> bool:
     """Run a real Qt event loop (no sleeps, unlike wait_for) until pred() or timeout: used for
     timings, since QProcess pipe I/O advances one event-loop turn at a time."""
@@ -517,6 +525,15 @@ try:
         eng.preview(os.path.join(tmp, "missing.wav"), {})
         check("missing file -> preview_failed", wait_for(lambda: len(failed) >= 2, 2) and "non trovato" in failed[-1],
               str(failed))
+        failed.clear()
+        eng.preview(tone, {"trim_start_ms": float("inf")})
+        eng.preview(tone, {"fade_in_ms": float("-inf")})
+        eng.preview(tone, {}, start_ms=float("inf"))
+        check("infinite edit values / start_ms -> preview_failed (no OverflowError)", len(failed) == 3,
+              str(failed))
+        check("normalize_edits rejects inf with ValueError",
+              all(isinstance(_exc_of(lambda k=k: ae.normalize_edits({k: float("inf")})), ValueError)
+                  for k in ("trim_start_ms", "trim_end_ms", "fade_in_ms", "fade_out_ms")))
 
         # ------------------------------------------------------------ export
         exports = []
@@ -586,6 +603,63 @@ try:
         check("export reuses cached edited PCM", eng._exports and next(iter(eng._exports.values()))._decode is None)
         wait_for(lambda: exports, 20)
         check("export from cache ok", exports and exports[0][1] == "", str(exports))
+        exports.clear()
+        eng.export_edited(tone, {"trim_start_ms": float("inf")}, os.path.join(outdir, "inf.wav"))
+        check("export with infinite trim -> export_finished with an error",
+              wait_for(lambda: exports, 3) and exports[0][1], str(exports))
+
+        # ------------------------------------------------------------ _LoopDevice (no buffer export)
+        from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QObject, Signal
+        pattern = bytes((i * 7 + 3) & 0xFF for i in range(10007))
+        shared = QByteArray(pattern)
+        holder = QBuffer()
+        holder.setData(shared)                      # e.g. a non-loop voice / the preview
+        d1 = ae._LoopDevice(shared)
+        d2 = ae._LoopDevice(shared)
+        d1.open(QIODevice.OpenModeFlag.ReadOnly)
+        check("_LoopDevice does not detach a shared QByteArray", shared.isSharedWith(holder.data()))
+        del holder
+        got = b"".join(d1.readData(n) for n in (5, 4096, 10007, 3, 25000, 7, 30032))
+        want = (pattern * 10)[:len(got)]
+        check("_LoopDevice wraps byte-exactly across passes", got == want and d1.passes == 6,
+              f"len={len(got)} passes={d1.passes}")
+        d1.looping = False
+        rest = d1.read(1 << 20).data()
+        check("_LoopDevice: looping off finishes the current pass, then end of data",
+              len(rest) == 7 * len(pattern) - len(got) and rest == (pattern * 10)[len(got):7 * len(pattern)]
+              and d1._pos == len(pattern) and d1.atEnd() and d1.bytesAvailable() == 0
+              and d1.readData(10) == b"", f"rest={len(rest)} pos={d1._pos}")
+        d1.close(); d2.close()
+
+        # ------------------------------------------------------------ sink start failure: error first
+        class _FailSink(QObject):
+            stateChanged = Signal()
+
+            def __init__(self, *_a, **_k):
+                super().__init__(_k.get("parent") or (_a[2] if len(_a) > 2 else None))
+
+            def setBufferSize(self, n): pass
+            def setVolume(self, v): pass
+            def start(self, io): pass
+            def stop(self): pass
+            def error(self): return ae.QtAudio.Error.OpenError
+            def state(self): return ae.QtAudio.State.StoppedState
+
+        order = []
+        worker = ae._PlaybackWorker(set())
+        worker.sink_error.connect(lambda vid, msg: order.append(("error", vid)))
+        worker.sink_ended.connect(lambda vid, kind: order.append(("ended", vid)))
+        real_sink = ae.QAudioSink
+        ae.QAudioSink = _FailSink
+        try:
+            worker.start_sink(424242, ae.KIND_MONITOR, {"data": QByteArray(b"\0" * 400),
+                                                        "device": ae.QAudioDevice(), "gain": 1.0})
+        finally:
+            ae.QAudioSink = real_sink
+            worker._watchdog.stop()
+        check("failed sink start: sink_error before sink_ended",
+              order == [("error", 424242), ("ended", 424242)] and not worker._entries, str(order))
+        worker.deleteLater()
 
         # ------------------------------------------------------------ safety / cleanup
         check("source files unchanged (mtime and size)",

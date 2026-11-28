@@ -161,7 +161,11 @@ def normalize_edits(edits) -> dict:
         for key, value in dict(edits).items():
             if key not in _EDIT_DEFAULTS:
                 continue                     # tolerate extra keys
-            out[key] = _edit_value(key, value, _EDIT_DEFAULTS[key])
+            try:
+                out[key] = _edit_value(key, value, _EDIT_DEFAULTS[key])
+            except OverflowError:            # +-inf: int(round(value)) overflows
+                raise ValueError(tr("Invalid value for {field}: {value}", field=key,
+                                    value=repr(value))) from None
     if out["trim_end_ms"] is not None and out["trim_end_ms"] - out["trim_start_ms"] < 50:
         raise ValueError(tr("The part to keep must be at least 50 ms long"))
     return out
@@ -920,8 +924,10 @@ class _LoopDevice(QIODevice):
 
     def __init__(self, data: QByteArray, parent=None):
         super().__init__(parent)
+        # Only const reads (mid) of the shared buffer: a memoryview would call the non-const
+        # data(), detaching a QByteArray shared with a QBuffer/editor/QProcess and leaving
+        # an earlier device's view on a block the other holder then frees.
         self._ba = data                 # keeps the shared buffer alive
-        self._mv = memoryview(data)     # zero-copy view; slices are copied once into bytes
         self._size = data.size()
         self._pos = 0
         self.looping = True
@@ -945,17 +951,17 @@ class _LoopDevice(QIODevice):
         pos = self._pos
         if pos + maxlen <= size:            # common case: one slice
             self._pos = pos + maxlen
-            return bytes(self._mv[pos:pos + maxlen])
+            return bytes(self._ba.mid(pos, maxlen))
         if not self.looping:
             if pos >= size:
                 return b""
             self._pos = size
-            return bytes(self._mv[pos:size])
+            return bytes(self._ba.mid(pos, size - pos))
         parts = []
         remaining = maxlen
         while remaining > 0:
             take = min(remaining, size - pos)
-            parts.append(self._mv[pos:pos + take])
+            parts.append(bytes(self._ba.mid(pos, take)))
             remaining -= take
             pos += take
             if pos >= size:
@@ -966,13 +972,6 @@ class _LoopDevice(QIODevice):
 
     def writeData(self, data) -> int:
         return -1
-
-    def close(self) -> None:
-        super().close()
-        try:
-            self._mv.release()
-        except Exception:
-            pass
 
 
 class _SinkEntry:
@@ -1075,9 +1074,10 @@ class _PlaybackWorker(QObject):
         if self._entries.get((vid, kind)) is not entry:
             return                          # finished synchronously inside start()
         if sink.error() != QtAudio.Error.NoError or sink.state() == QtAudio.State.StoppedState:
-            self._finish(entry, drain=False)
+            # Error first (like start_sink's except): the engine still knows the voice / preview.
             self.sink_error.emit(vid, tr("Couldn't open the audio output «{device}»",
                                          device=device.description()))
+            self._finish(entry, drain=False)
 
     @Slot(object)
     def stop_voices(self, vids) -> None:
@@ -1423,7 +1423,7 @@ class AudioEngine(QObject):
                 raise ValueError(tr("Invalid audio file path"))
             req = (os.path.abspath(os.path.expanduser(path)), normalize_edits(edits),
                    max(0, int(start_ms or 0)))
-        except (ValueError, TypeError) as exc:
+        except (ValueError, TypeError, OverflowError) as exc:
             self._pv_fail(str(exc))
             return
         try:
