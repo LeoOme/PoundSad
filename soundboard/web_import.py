@@ -119,7 +119,7 @@ def _decode_rfc5987(value: str) -> str | None:
     charset, _lang, encoded = parts
     try:
         return unquote_to_bytes(encoded).decode(charset.strip() or "utf-8", errors="replace")
-    except LookupError:
+    except (LookupError, UnicodeError):  # unknown charset, or one like "idna"/"undefined"
         return unquote_to_bytes(encoded).decode("utf-8", errors="replace")
 
 
