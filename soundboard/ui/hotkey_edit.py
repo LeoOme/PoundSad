@@ -156,12 +156,14 @@ def lone_key_warning(text: str | None) -> str | None:
 
 
 def lone_key_refused(text: str | None) -> bool:
-    """True for Enter/Tab/Space/Esc/Backspace without Ctrl/Alt/Meta (Shift and keypad don't count):
-    the capture refuses them instead of only warning."""
+    """True for Enter/Tab/Space/Esc/Backspace without Ctrl/Alt/Meta (Shift doesn't count):
+    the capture refuses them instead of only warning. Keypad keys (Num+Enter) stay allowed, like
+    every other numpad key: a numpad is a common soundboard keyboard."""
     kc = _combination(text)
     if kc is None:
         return False
-    if kc.keyboardModifiers() & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier):
+    if kc.keyboardModifiers() & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier
+                                 | Qt.KeypadModifier):
         return False
     return int(kc.key()) in _LONE_REFUSED_KEYS
 

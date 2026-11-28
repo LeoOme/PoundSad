@@ -95,12 +95,13 @@ real_dclick(L.viewport(), br); pump(0.05)
 acts = [c for c in eng.calls if c[0] in ("trigger", "stop")]
 check("list play button: double click = one action", len(acts) == 1, str(acts))
 
-# keyboard-only capture: unmodified Enter/Tab/Space (navigation keys) are refused, not registered
+# keyboard-only capture: unmodified Enter/Tab/Space (navigation keys) are refused, not registered;
+# keypad Enter is a numpad key like the others and stays allowed
 w.select_sound(ids[0]); pump(0.1)
 edit = w.detail.hotkey_edit("hotkey_play")
 feedback = []
 edit.feedback.connect(lambda text, level: feedback.append(level))
-for key, mods in ((Qt.Key_Return, Qt.NoModifier), (Qt.Key_Enter, Qt.KeypadModifier),
+for key, mods in ((Qt.Key_Return, Qt.NoModifier),
                   (Qt.Key_Tab, Qt.NoModifier), (Qt.Key_Backtab, Qt.ShiftModifier),
                   (Qt.Key_Space, Qt.NoModifier), (Qt.Key_Escape, Qt.ShiftModifier)):
     edit.setFocus(); pump(0.02)
@@ -114,6 +115,7 @@ for key, mods in ((Qt.Key_Return, Qt.NoModifier), (Qt.Key_Enter, Qt.KeypadModifi
     QTest.keyClick(edit, Qt.Key_Escape); pump(0.02)
 for key, mods, want, level in ((Qt.Key_Return, Qt.ControlModifier, "Ctrl+Return", []),
                                (Qt.Key_F7, Qt.NoModifier, "F7", []),
+                               (Qt.Key_Enter, Qt.KeypadModifier, "Num+Enter", []),
                                (Qt.Key_A, Qt.NoModifier, "A", ["warn"])):
     edit.setFocus(); QTest.keyClick(edit, Qt.Key_Return); pump(0.02)
     feedback.clear()

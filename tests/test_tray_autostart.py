@@ -101,7 +101,11 @@ for tool in ("update-desktop-database", "xdg-mime", "kbuildsycoca6"):
     os.chmod(os.path.join(stub, tool), 0o755)
 fake_home = os.path.join(TMP, "home")
 os.makedirs(fake_home)
-inst_env = {**os.environ, "HOME": fake_home, "XDG_DATA_HOME": os.path.join(fake_home, "share"),
+# PYTHONUSERBASE: a user-site PySide6 (pip --user) must stay importable under the fake HOME,
+# or install.sh rightly warns that the interpreter can't import it.
+import site  # noqa: E402
+inst_env = {**os.environ, "PYTHONUSERBASE": os.environ.get("PYTHONUSERBASE", site.getuserbase()),
+            "HOME": fake_home, "XDG_DATA_HOME": os.path.join(fake_home, "share"),
             "XDG_CONFIG_HOME": os.path.join(fake_home, "cfg"), "PATH": stub + ":" + os.environ["PATH"]}
 inst_auto = os.path.join(fake_home, "cfg", "autostart", "soundboard.desktop")
 r = subprocess.run(["bash", os.path.join(PROJECT, "install.sh")], env=inst_env, capture_output=True,
