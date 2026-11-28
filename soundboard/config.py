@@ -16,8 +16,8 @@ import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from PySide6.QtCore import QCoreApplication, QObject, QSize, QTimer, Signal
-from PySide6.QtGui import QImage, QImageReader
+from PySide6.QtCore import QCoreApplication, QObject, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QImage, QImageReader, QKeySequence
 
 SUPPORTED_AUDIO_EXTS = {".mp3", ".wav", ".ogg", ".oga", ".opus", ".flac", ".m4a", ".aac", ".webm",
                         ".wma", ".aiff", ".aif", ".mka", ".ac3"}
@@ -40,7 +40,7 @@ _ENUM_FIELDS = {
     "other_sounds_policy": OTHER_SOUNDS_POLICIES,
     "same_sound_policy": SAME_SOUND_POLICIES,
 }
-_BOOL_FIELDS = ("monitor_enabled", "mic_enabled")
+_BOOL_FIELDS = ("monitor_enabled", "mic_enabled", "hotkeys_enabled")
 _VOLUME_FIELDS = ("monitor_volume", "mic_volume")
 _OPT_STR_FIELDS = ("monitor_device", "mic_source", "window_geometry", "download_dir")
 DOWNLOAD_SUBDIR = "soundboard"
@@ -57,6 +57,10 @@ class Sound:
     play_mode: str | None = None     # None | "overlap" | "restart" | "stop" (overrides same_sound_policy)
     stop_others: bool | None = None  # None | True | False (overrides other_sounds_policy)
     loop: bool = False               # repeat seamlessly until stopped
+    # Global hotkeys (work while other windows are focused). Portable QKeySequence text of a
+    # single key combination, e.g. "Alt+F12"; None = not assigned. See normalize_hotkey().
+    hotkey_play: str | None = None
+    hotkey_stop: str | None = None
 
 
 @dataclass
@@ -71,7 +75,9 @@ class Settings:
     mic_source: str | None = None        # PipeWire node.name of a source
     mic_volume: float = 0.8
     window_geometry: str | None = None   # base64 of QMainWindow.saveGeometry()
-    download_dir: str | None = None      # web downloads; None = <Music folder>/Soundboard
+    download_dir: str | None = None      # web downloads; None = <Music folder>/soundboard
+    hotkeys_enabled: bool = True         # master switch for all global hotkeys
+    hotkey_stop_all: str | None = None   # global hotkey for "Ferma tutto"
 
 
 def config_dir() -> Path:
@@ -108,6 +114,31 @@ def _clamp_volume(value, default: float) -> float:
     return min(1.0, max(0.0, v))
 
 
+def normalize_hotkey(value) -> str | None:
+    """Canonical portable text of ONE key combination ("alt+f12" -> "Alt+F12").
+
+    None/"" -> None. Raises ValueError for unparsable text, multi-chord sequences
+    ("Ctrl+K, Ctrl+C") and bare modifiers.
+    """
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ValueError(f"Scorciatoia non valida: {value!r}")
+    text = value.strip()
+    if not text:
+        return None
+    seq = QKeySequence.fromString(text, QKeySequence.SequenceFormat.PortableText)
+    if seq.isEmpty():
+        raise ValueError(f"Scorciatoia non valida: {value!r}")
+    if seq.count() != 1:
+        raise ValueError("Usa una sola combinazione di tasti (es. Alt+F12), non una sequenza")
+    key = seq[0].key()
+    if key in (Qt.Key.Key_unknown, Qt.Key.Key_Control, Qt.Key.Key_Shift, Qt.Key.Key_Alt,
+               Qt.Key.Key_Meta, Qt.Key.Key_AltGr):
+        raise ValueError("La scorciatoia deve includere un tasto oltre ai modificatori")
+    return seq.toString(QKeySequence.SequenceFormat.PortableText)
+
+
 def _coerce_setting(name: str, value, *, strict: bool):
     """Validate/coerce one settings value. strict=True raises ValueError, else returns default."""
     default = getattr(Settings(), name)
@@ -130,6 +161,13 @@ def _coerce_setting(name: str, value, *, strict: bool):
                 raise ValueError(f"Valore non valido per {name}: {value!r} (atteso numero 0..1)")
             return default
         return _clamp_volume(value, default)
+    if name == "hotkey_stop_all":
+        try:
+            return normalize_hotkey(value)
+        except ValueError:
+            if strict:
+                raise
+            return default
     if name == "download_dir" and isinstance(value, str) and value.strip():
         expanded = os.path.expanduser(value.strip())
         if os.path.isabs(expanded):
@@ -263,12 +301,44 @@ class Library(QObject):
                 if not isinstance(value, bool):
                     raise ValueError(f"Valore non valido per loop: {value!r} (atteso booleano)")
                 new.loop = value
+            elif key in ("hotkey_play", "hotkey_stop"):
+                setattr(new, key, normalize_hotkey(value))
             else:
                 raise ValueError(f"Campo non modificabile: {key}")
+        for key in ("hotkey_play", "hotkey_stop"):
+            hk = getattr(new, key)
+            if hk is not None and hk != getattr(s, key):
+                owner = self.hotkey_owner(hk, exclude=(sound_id, key))
+                if owner is not None:
+                    raise ValueError(f"La scorciatoia {hk} è già usata da: {owner}")
+        if new.hotkey_play is not None and new.hotkey_play == new.hotkey_stop:
+            raise ValueError("Riproduci e Ferma non possono avere la stessa scorciatoia")
         if new != s:
-            for f in ("name", "path", "volume", "play_mode", "stop_others", "loop"):
+            for f in ("name", "path", "volume", "play_mode", "stop_others", "loop",
+                      "hotkey_play", "hotkey_stop"):
                 setattr(s, f, getattr(new, f))
             self._changed_sounds()
+
+    def hotkey_owner(self, hotkey: str | None, exclude=None) -> str | None:
+        """Italian description of what already uses `hotkey` in this app, or None.
+
+        `exclude` is (sound_id, field) or ("settings", "hotkey_stop_all") to skip the slot
+        being edited."""
+        try:
+            hk = normalize_hotkey(hotkey)
+        except ValueError:
+            return None
+        if hk is None:
+            return None
+        if exclude != ("settings", "hotkey_stop_all") and self.settings.hotkey_stop_all == hk:
+            return "Ferma tutto"
+        for snd in self._sounds:
+            for field, label in (("hotkey_play", "riproduci"), ("hotkey_stop", "ferma")):
+                if exclude == (snd.id, field):
+                    continue
+                if getattr(snd, field) == hk:
+                    return f"«{snd.name}» ({label})"
+        return None
 
     def effective_play_mode(self, sound_id: str) -> str:
         """Per-sound play_mode override, or settings.same_sound_policy."""
@@ -362,6 +432,11 @@ class Library(QObject):
             if key not in _SETTINGS_FIELDS:
                 raise ValueError(f"Impostazione sconosciuta: {key}")
             values[key] = _coerce_setting(key, value, strict=True)
+            if key == "hotkey_stop_all" and values[key] is not None \
+                    and values[key] != self.settings.hotkey_stop_all:
+                owner = self.hotkey_owner(values[key], exclude=("settings", "hotkey_stop_all"))
+                if owner is not None:
+                    raise ValueError(f"La scorciatoia {values[key]} è già usata da: {owner}")
         new = dataclasses.replace(self.settings, **values)
         if new != self.settings:
             self.settings = new
@@ -461,10 +536,16 @@ class Library(QObject):
         if not isinstance(stop_others, bool):
             stop_others = None
         loop = entry.get("loop")
+        hotkeys = {}
+        for field in ("hotkey_play", "hotkey_stop"):
+            try:
+                hotkeys[field] = normalize_hotkey(entry.get(field))
+            except ValueError:
+                hotkeys[field] = None
         return Sound(id=sid, name=name, path=path, icon=icon,
                      volume=_clamp_volume(entry.get("volume", 1.0), 1.0),
                      play_mode=play_mode, stop_others=stop_others,
-                     loop=loop if isinstance(loop, bool) else False)
+                     loop=loop if isinstance(loop, bool) else False, **hotkeys)
 
     def _backup_corrupt(self, exc: Exception) -> None:
         stamp = time.strftime("%Y%m%d-%H%M%S")

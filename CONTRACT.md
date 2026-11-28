@@ -177,3 +177,45 @@ only; a redirect to `soundpad://…` is unwrapped).
 (newline-delimited). `SOUNDBOARD_INSTANCE_ID=<id>` -> socket `soundboard-single-instance-<id>`;
 `SOUNDBOARD_NO_ROUTER=1` skips `router.start()` (tests only). `MainWindow.set_web_importer(importer)` enables
 dropping http(s) links; `MainWindow.select_sound(id)` selects and scrolls to a sound.
+
+## Step 2 — global hotkeys
+
+Global hotkeys work while other windows are focused (games, Discord). Backend: KDE's
+KGlobalAccel over D-Bus (Plasma 6.8 here, Wayland). No default keys: the user assigns them.
+
+### config.py (done, integrator)
+- `Sound.hotkey_play: str | None`, `Sound.hotkey_stop: str | None`
+- `Settings.hotkeys_enabled: bool = True`, `Settings.hotkey_stop_all: str | None`
+- Format: portable `QKeySequence` text of ONE combination, canonical via
+  `config.normalize_hotkey(text) -> str | None` ("alt+f12" -> "Alt+F12"; raises ValueError in Italian for
+  multi-chord / bare modifiers / garbage).
+- `Library.update_sound(id, hotkey_play=..., hotkey_stop=...)` and `update_settings(hotkey_stop_all=...)`
+  normalize and reject a key already used elsewhere in the app (ValueError, Italian message).
+- `Library.hotkey_owner(hotkey, exclude=None) -> str | None`: Italian description of the in-app owner
+  ("«Nome» (riproduci)", "«Nome» (ferma)", "Ferma tutto"); `exclude=(sound_id, field)` or
+  `("settings", "hotkey_stop_all")` skips the slot being edited.
+
+### hotkeys.py (Agent H)
+Action ids: `"play/<sound_id>"`, `"stop/<sound_id>"`, `"stop_all"`.
+
+```python
+COMPONENT = "soundboard"   # KGlobalAccel component (env SOUNDBOARD_HOTKEY_COMPONENT overrides, for tests)
+
+class HotkeyController(QObject):
+    """Keeps KGlobalAccel in sync with the Library; dispatches presses to the engine."""
+    status_changed = Signal()          # availability / failed bindings changed
+    error = Signal(str)                # Italian
+    def __init__(self, library, engine, parent=None)
+    def is_available(self) -> bool     # KGlobalAccel reachable
+    def system_conflict(self, hotkey: str) -> str | None
+        # Italian description of ANOTHER app / KDE action already using it (our component ignored)
+    def failed_bindings(self) -> dict[str, str]   # action_id -> Italian reason (e.g. KDE refused: taken)
+    def set_capturing(self, on: bool) -> None      # block global shortcuts while the UI captures a key
+    def shutdown(self) -> None
+```
+play → `engine.trigger(id)` (so per-sound/global play modes apply); stop → `engine.stop(id)`;
+stop_all → `engine.stop_all()`. `hotkeys_enabled=False` deactivates all bindings (config kept).
+
+### ui (Agent U)
+`MainWindow(library, engine, router, hotkeys=None)`; `hotkeys` is the HotkeyController (may be None or
+unavailable: then hotkey UI shows a clear "non disponibili" state).
