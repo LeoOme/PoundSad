@@ -195,7 +195,12 @@ class Components:
 
 
 def restart_argv() -> list[str]:
-    """Command line of a restart: the plain app (never ``--minimized`` nor a link)."""
+    """Command line of a restart: the plain app (never ``--minimized`` nor a link). Installed
+    from a package: its launcher (which sets the module path itself)."""
+    from .autostart import packaged_launcher
+    launcher = packaged_launcher()
+    if launcher:
+        return [launcher]
     return [sys.executable, "-m", "soundboard"]
 
 

@@ -1,0 +1,10 @@
+#!/bin/sh
+# PoundSad launcher (distribution package): system Python 3 + the PySide6 bundled in
+# /usr/lib/poundsad/vendor. -s: ignore the user's site-packages (a pip --user PySide6 of another
+# version must not mix with the bundled one); -P: never import a "soundboard" folder from the
+# current directory. POUNDSAD_LAUNCHER: autostart and restarts run this script again.
+APPDIR=/usr/lib/poundsad
+PYTHONPATH="$APPDIR:$APPDIR/vendor${PYTHONPATH:+:$PYTHONPATH}"
+POUNDSAD_LAUNCHER=/usr/bin/poundsad
+export PYTHONPATH POUNDSAD_LAUNCHER
+exec /usr/bin/python3 -s -P -m soundboard "$@"

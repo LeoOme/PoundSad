@@ -1,0 +1,18 @@
+# Binary package of the tree staged by packaging/stage.py (bundled PySide6, see PACKAGING.md).
+# depends: tools + the library packages computed by container-build.sh (ldd + pacman -Qqo).
+pkgname=poundsad
+pkgver=@VERSION@
+pkgrel=@RELEASE@
+pkgdesc="@SUMMARY@"
+arch=('x86_64')
+url="@URL@"
+license=('MIT' 'LGPL-3.0-only')
+depends=('python>=3.11' 'ffmpeg' 'pipewire' 'libpulse' 'glib2' 'coreutils' 'xdg-utils' 'openssl' @LIBDEPS@)
+optdepends=('pipewire-pulse: pactl talks to PipeWire (needed for microphone injection)'
+            'plasma-workspace: global shortcuts (KDE KGlobalAccel)'
+            'desktop-file-utils: soundpad:// links registered right away')
+options=('!strip' '!debug' '!emptydirs')
+
+package() {
+    cp -a "$srcdir/stage/." "$pkgdir/"
+}

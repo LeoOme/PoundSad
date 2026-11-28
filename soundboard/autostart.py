@@ -5,6 +5,9 @@ single source of truth: it exists <=> start at login is enabled. No Qt here, so 
 
     python3 -m soundboard.autostart --refresh   # rewrite the file if enabled (project dir moved)
     python3 -m soundboard.autostart --enable | --disable | --status
+
+Installed from a distribution package, the launcher (``/usr/bin/poundsad``) exports
+``POUNDSAD_LAUNCHER``: the entry then runs ``poundsad --minimized`` and has no ``Path=``.
 """
 from __future__ import annotations
 
@@ -20,6 +23,7 @@ FILE_NAME = "soundboard.desktop"
 EXEC = "python3 -m soundboard --minimized"   # with the interpreter replaced, see _exec_line()
 _ARGS = " -m soundboard --minimized"
 _RESERVED = set(" \t\n\"'\\><~|&;$*?#()`")   # Desktop Entry spec, "The Exec key"
+LAUNCHER_ENV = "POUNDSAD_LAUNCHER"   # set by the packaged launcher to its own absolute path
 COMMENT = "Starts {app} at login, so global shortcuts work right away"   # English source (tr key)
 
 
@@ -36,6 +40,14 @@ def autostart_path() -> Path:
 def project_dir() -> Path:
     """Folder that contains the ``soundboard`` package (``python3 -m soundboard`` runs from here)."""
     return Path(__file__).resolve().parent.parent
+
+
+def packaged_launcher() -> str | None:
+    """Absolute path of the installed launcher when running from a distribution package."""
+    path = os.environ.get(LAUNCHER_ENV, "")
+    if path and os.path.isabs(path) and os.path.isfile(path) and os.access(path, os.X_OK):
+        return path
+    return None
 
 
 def _escape(value: str) -> str:
@@ -115,13 +127,17 @@ def _comment_lines() -> list[str]:
 
 
 def desktop_entry(python: str | None = None) -> str:
+    launcher = packaged_launcher()
+    if launcher:   # installed package: the launcher finds the app itself, no working dir needed
+        run = [f"Exec={_escape(_quote_exec_arg(launcher))} --minimized"]
+    else:
+        run = [f"Exec={_exec_line(python)}", f"Path={_escape(str(project_dir()))}"]
     return "\n".join([
         "[Desktop Entry]",
         "Type=Application",
         f"Name={APP_NAME}",
         *_comment_lines(),
-        f"Exec={_exec_line(python)}",
-        f"Path={_escape(str(project_dir()))}",
+        *run,
         "Icon=soundboard",
         "Terminal=false",
         "X-GNOME-Autostart-enabled=true",
@@ -165,7 +181,7 @@ def refresh() -> bool:
     An absolute interpreter already in the entry is kept (install.sh runs this with the system
     python3, the app may run in a venv)."""
     if is_enabled():
-        set_enabled(True, _existing_python())
+        set_enabled(True, None if packaged_launcher() else _existing_python())
         return True
     return False
 

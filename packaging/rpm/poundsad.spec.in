@@ -1,0 +1,51 @@
+# Binary package of the tree staged by packaging/stage.py (bundled PySide6, see PACKAGING.md).
+# Library requirements are computed by container-build.sh (ldd + rpm -qf), not by rpm's
+# generators: those would also export/require the bundled Qt libraries.
+%global debug_package %{nil}
+%global __os_install_post %{nil}
+%global _build_id_links none
+AutoReqProv:    no
+
+Name:           poundsad
+Version:        @VERSION@
+Release:        @RELEASE@%{?dist}
+Summary:        @SUMMARY@
+License:        MIT AND LGPL-3.0-only
+URL:            @URL@
+ExclusiveArch:  x86_64
+
+Requires:       python3 >= 3.11
+Requires:       /usr/bin/ffmpeg
+Requires:       pipewire-utils
+Requires:       pulseaudio-utils
+Requires:       glib2
+Requires:       coreutils
+Requires:       xdg-utils
+Requires:       openssl-libs
+Requires:       pulseaudio-libs
+@LIBREQUIRES@
+Recommends:     pipewire-pulseaudio
+Recommends:     desktop-file-utils
+
+%description
+@DESCRIPTION@
+
+%prep
+
+%build
+
+%install
+cp -a %{_sourcedir}/stage/. %{buildroot}/
+
+%files
+%{_bindir}/poundsad
+%{_bindir}/poundsad-import
+/usr/lib/poundsad
+%{_datadir}/applications/soundboard.desktop
+%{_datadir}/icons/hicolor/scalable/apps/soundboard.svg
+%doc %{_datadir}/doc/poundsad
+%license %{_datadir}/licenses/poundsad
+
+%changelog
+* @DATE@ LeoOme <195440284+LeoOme@users.noreply.github.com> - @VERSION@-@RELEASE@
+- Package built from the PoundSad sources (packaging/build.sh)

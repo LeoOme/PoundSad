@@ -68,6 +68,21 @@ Tested only on KDE Plasma 6.8, Wayland, Bazzite (Fedora 45 base), PipeWire 1.6, 
 
 ### Installation
 
+#### From a package
+
+There are packages for Ubuntu 24.04+, Debian 13+, Fedora 43+ (also Fedora Atomic / Bazzite) and Arch Linux. They bundle the tested PySide6, and the package manager installs everything else:
+
+| Distribution | Command |
+|---|---|
+| Ubuntu / Debian | `sudo apt install ./poundsad_*.deb` |
+| Fedora | `sudo dnf install ./poundsad-*.rpm` |
+| Fedora Atomic / Bazzite | `rpm-ostree install ./poundsad-*.rpm`, then reboot |
+| Arch Linux | `sudo pacman -U poundsad-*.pkg.tar.zst` |
+
+Then start PoundSad from the application menu, or with `poundsad`. To build the packages yourself, run `packaging/build.sh` (needs podman). Details are in [packaging/README.md](packaging/README.md).
+
+The rest of this section installs from source.
+
 #### 1. Dependencies
 
 **Fedora Workstation / KDE spin:**
@@ -276,6 +291,7 @@ soundboard/            the application package (python3 -m soundboard)
   i18n.py, locales/    translations
   ui/                  main window, views, panels, editor, theme
 tests/                 test scripts + fakes
+packaging/             .deb / .rpm / Arch packages (podman builds and tests)
 tools/                 make_screenshots.py
 data/                  app icon
 docs/                  architecture notes, screenshots
@@ -373,6 +389,21 @@ Provato solo su KDE Plasma 6.8, Wayland, Bazzite (base Fedora 45), PipeWire 1.6,
 <a id="it-installazione"></a>
 
 ### Installazione
+
+#### Da un pacchetto
+
+Ci sono pacchetti per Ubuntu 24.04+, Debian 13+, Fedora 43+ (anche Fedora Atomic / Bazzite) e Arch Linux. Contengono già la versione di PySide6 provata, e il gestore pacchetti installa tutto il resto:
+
+| Distribuzione | Comando |
+|---|---|
+| Ubuntu / Debian | `sudo apt install ./poundsad_*.deb` |
+| Fedora | `sudo dnf install ./poundsad-*.rpm` |
+| Fedora Atomic / Bazzite | `rpm-ostree install ./poundsad-*.rpm`, poi riavvia |
+| Arch Linux | `sudo pacman -U poundsad-*.pkg.tar.zst` |
+
+Poi avvia PoundSad dal menu delle applicazioni, oppure con `poundsad`. Per costruire i pacchetti da solo, lancia `packaging/build.sh` (serve podman). I dettagli sono in [packaging/README.md](packaging/README.md) (in inglese).
+
+Il resto di questa sezione installa dai sorgenti.
 
 #### 1. Dipendenze
 
@@ -582,6 +613,7 @@ soundboard/            il pacchetto dell'app (python3 -m soundboard)
   i18n.py, locales/    traduzioni
   ui/                  finestra principale, viste, pannelli, editor, tema
 tests/                 script di test + oggetti finti
+packaging/             pacchetti .deb / .rpm / Arch (build e test con podman)
 tools/                 make_screenshots.py
 data/                  icona dell'app
 docs/                  note sull'architettura, schermate

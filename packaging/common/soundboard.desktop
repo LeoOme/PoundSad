@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Name=PoundSad
+GenericName=Soundboard
+Comment=Play sounds in your headphones and into your microphone
+Comment[it]=Riproduci suoni in cuffia e nel microfono
+Exec=poundsad %u
+Icon=soundboard
+Terminal=false
+Categories=AudioVideo;Audio;
+Keywords=sound;soundboard;sounds;microphone;suoni;microfono;
+Keywords[it]=soundboard;suoni;suono;microfono;
+MimeType=x-scheme-handler/soundpad;
+StartupWMClass=soundboard

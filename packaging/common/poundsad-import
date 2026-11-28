@@ -1,0 +1,7 @@
+#!/bin/sh
+# Hand files to a running PoundSad (docs: /usr/share/doc/poundsad/IMPORT_PROTOCOL.md).
+#   poundsad-import [--mode copy|move|link] [--name NAME] [--show] FILE...
+APPDIR=/usr/lib/poundsad
+PYTHONPATH="$APPDIR${PYTHONPATH:+:$PYTHONPATH}"
+export PYTHONPATH
+exec /usr/bin/python3 -s -P -m soundboard.import_client "$@"
