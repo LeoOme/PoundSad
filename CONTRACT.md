@@ -219,3 +219,38 @@ stop_all → `engine.stop_all()`. `hotkeys_enabled=False` deactivates all bindin
 ### ui (Agent U)
 `MainWindow(library, engine, router, hotkeys=None)`; `hotkeys` is the HotkeyController (may be None or
 unavailable: then hotkey UI shows a clear "non disponibili" state).
+
+## Step 3 — autostart/tray and audio editor
+
+### config.py (done, integrator)
+- `Sound` edit fields (non-destructive; the file on disk is NEVER modified):
+  `trim_start_ms: int = 0`, `trim_end_ms: int | None = None` (None = file end), `fade_in_ms: int = 0`,
+  `fade_out_ms: int = 0`, `gain_db: float = 0.0` (clamped to `EDIT_GAIN_RANGE` = ±20 dB),
+  `normalize: bool = False` (peak to `NORMALIZE_PEAK_DB` = −1 dBFS, applied before `gain_db`).
+  `Sound.has_edits()`. `EDIT_FIELDS` tuple. All set through `library.update_sound(id, **fields)`.
+  Times are in the ORIGINAL file's timeline. Order of processing: trim → normalize → gain → fades.
+- `Settings.start_minimized: bool = True` (autostart: tray only), `Settings.close_to_tray: bool = True`.
+
+### Audio engine additions (Agent E1)
+- Decoding applies the sound's edits, so the cached PCM, `duration_ms(id)` (= edited length), the
+  monitor and the mic copy all reflect them. Changing any edit field invalidates and re-decodes.
+- `soundboard/waveform.py`:
+  `class WaveformLoader(QObject)`: `load(path)`, `cancel()`; signals `ready(object peaks, int duration_ms)`
+  with `peaks` = list of (min, max) floats in −1..1, ~2000 buckets over the ORIGINAL file, and
+  `failed(str)`. Async (QProcess/ffmpeg), never blocks the GUI.
+- Preview of unsaved edits, monitor output only (never the mic):
+  `engine.preview(path: str, edits: dict, start_ms: int = 0) -> None` (edits = the EDIT_FIELDS values;
+  start_ms in the EDITED timeline), `engine.stop_preview()`, signals
+  `preview_position(int ms_in_original_timeline)` (~30 Hz while playing) and `preview_stopped()`.
+- Export: `engine.export_edited(path: str, edits: dict, dest_path: str) -> None` (async, ffmpeg; format
+  from dest extension: .mp3/.ogg/.wav/.flac/.m4a/.opus), signal `export_finished(str dest_path, str error)`
+  (error "" on success).
+
+### UI (Agent E2): `soundboard/ui/editor.py`
+`AudioEditorDialog(library, engine, sound_id, parent)`: waveform, trim handles, fades, gain, normalize,
+preview, "Ripristina originale", "Esporta…", Salva/Annulla. Entry points: detail panel button
+"Modifica audio…" and the context menu.
+
+### Tray/autostart (Agent T): `soundboard/tray.py`, `soundboard/autostart.py`
+XDG autostart file `~/.config/autostart/soundboard.desktop` (Exec with `--minimized`); tray icon with
+menu; close-to-tray; Settings card "Avvio".

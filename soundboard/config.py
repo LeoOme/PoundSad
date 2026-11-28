@@ -40,7 +40,7 @@ _ENUM_FIELDS = {
     "other_sounds_policy": OTHER_SOUNDS_POLICIES,
     "same_sound_policy": SAME_SOUND_POLICIES,
 }
-_BOOL_FIELDS = ("monitor_enabled", "mic_enabled", "hotkeys_enabled")
+_BOOL_FIELDS = ("monitor_enabled", "mic_enabled", "hotkeys_enabled", "start_minimized", "close_to_tray")
 _VOLUME_FIELDS = ("monitor_volume", "mic_volume")
 _OPT_STR_FIELDS = ("monitor_device", "mic_source", "window_geometry", "download_dir")
 DOWNLOAD_SUBDIR = "soundboard"
@@ -61,6 +61,17 @@ class Sound:
     # single key combination, e.g. "Alt+F12"; None = not assigned. See normalize_hotkey().
     hotkey_play: str | None = None
     hotkey_stop: str | None = None
+    # Non-destructive audio edits (the file on disk is never modified), applied at decode time.
+    trim_start_ms: int = 0              # start of the kept part, in the original file
+    trim_end_ms: int | None = None      # end of the kept part; None = until the end of the file
+    fade_in_ms: int = 0
+    fade_out_ms: int = 0
+    gain_db: float = 0.0                # extra amplification, EDIT_GAIN_RANGE
+    normalize: bool = False             # peak-normalize to NORMALIZE_PEAK_DB (before gain_db)
+
+    def has_edits(self) -> bool:
+        return (self.trim_start_ms > 0 or self.trim_end_ms is not None or self.fade_in_ms > 0
+                or self.fade_out_ms > 0 or self.gain_db != 0.0 or self.normalize)
 
 
 @dataclass
@@ -78,6 +89,8 @@ class Settings:
     download_dir: str | None = None      # web downloads; None = <Music folder>/soundboard
     hotkeys_enabled: bool = True         # master switch for all global hotkeys
     hotkey_stop_all: str | None = None   # global hotkey for "Ferma tutto"
+    start_minimized: bool = True         # when started at login: only the tray icon, no window
+    close_to_tray: bool = True           # closing the window keeps the app (and hotkeys) running
 
 
 def config_dir() -> Path:
@@ -112,6 +125,50 @@ def _clamp_volume(value, default: float) -> float:
     if v != v:  # NaN
         return default
     return min(1.0, max(0.0, v))
+
+
+EDIT_FIELDS = ("trim_start_ms", "trim_end_ms", "fade_in_ms", "fade_out_ms", "gain_db", "normalize")
+EDIT_GAIN_RANGE = (-20.0, 20.0)      # dB
+NORMALIZE_PEAK_DB = -1.0             # dBFS target of "normalize"
+MAX_FADE_MS = 30_000
+
+
+def _edit_value(key: str, value, current):
+    """Validate one edit field; raises ValueError (Italian)."""
+    if key == "normalize":
+        if not isinstance(value, bool):
+            raise ValueError(f"Valore non valido per normalize: {value!r} (atteso booleano)")
+        return value
+    if key == "gain_db":
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or value != value:
+            raise ValueError(f"Amplificazione non valida: {value!r}")
+        lo, hi = EDIT_GAIN_RANGE
+        return round(min(hi, max(lo, float(value))), 2)
+    if key == "trim_end_ms" and value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or value != value:
+        raise ValueError(f"Valore non valido per {key}: {value!r}")
+    v = int(round(value))
+    if v < 0:
+        raise ValueError(f"Valore non valido per {key}: non può essere negativo")
+    if key in ("fade_in_ms", "fade_out_ms"):
+        v = min(v, MAX_FADE_MS)
+    return v
+
+
+def _edits_from_json(entry: dict) -> dict:
+    """Tolerant load of the edit fields: bad values fall back to 'no edit'."""
+    out = {}
+    defaults = {"trim_start_ms": 0, "trim_end_ms": None, "fade_in_ms": 0, "fade_out_ms": 0,
+                "gain_db": 0.0, "normalize": False}
+    for key, default in defaults.items():
+        try:
+            out[key] = _edit_value(key, entry.get(key, default), default)
+        except ValueError:
+            out[key] = default
+    if out["trim_end_ms"] is not None and out["trim_end_ms"] - out["trim_start_ms"] < 50:
+        out["trim_start_ms"], out["trim_end_ms"] = 0, None
+    return out
 
 
 def normalize_hotkey(value) -> str | None:
@@ -303,6 +360,8 @@ class Library(QObject):
                 new.loop = value
             elif key in ("hotkey_play", "hotkey_stop"):
                 setattr(new, key, normalize_hotkey(value))
+            elif key in EDIT_FIELDS:
+                setattr(new, key, _edit_value(key, value, getattr(s, key)))
             else:
                 raise ValueError(f"Campo non modificabile: {key}")
         for key in ("hotkey_play", "hotkey_stop"):
@@ -313,9 +372,11 @@ class Library(QObject):
                     raise ValueError(f"La scorciatoia {hk} è già usata da: {owner}")
         if new.hotkey_play is not None and new.hotkey_play == new.hotkey_stop:
             raise ValueError("Riproduci e Ferma non possono avere la stessa scorciatoia")
+        if new.trim_end_ms is not None and new.trim_end_ms - new.trim_start_ms < 50:
+            raise ValueError("La parte da tenere deve durare almeno 50 ms")
         if new != s:
             for f in ("name", "path", "volume", "play_mode", "stop_others", "loop",
-                      "hotkey_play", "hotkey_stop"):
+                      "hotkey_play", "hotkey_stop", *EDIT_FIELDS):
                 setattr(s, f, getattr(new, f))
             self._changed_sounds()
 
@@ -545,7 +606,8 @@ class Library(QObject):
         return Sound(id=sid, name=name, path=path, icon=icon,
                      volume=_clamp_volume(entry.get("volume", 1.0), 1.0),
                      play_mode=play_mode, stop_others=stop_others,
-                     loop=loop if isinstance(loop, bool) else False, **hotkeys)
+                     loop=loop if isinstance(loop, bool) else False, **hotkeys,
+                     **_edits_from_json(entry))
 
     def _backup_corrupt(self, exc: Exception) -> None:
         stamp = time.strftime("%Y%m%d-%H%M%S")
