@@ -6,7 +6,9 @@ newline-delimited ``show`` / ``open <uri>`` messages) and this process exits.
 
 Environment (tests): ``SOUNDBOARD_INSTANCE_ID=<id>`` uses the socket
 ``soundboard-single-instance-<id>`` instead of the default one; ``SOUNDBOARD_NO_ROUTER=1``
-does not start the PipeWire router (no internal sink, no links).
+does not start the PipeWire router (no internal sink, no links);
+``SOUNDBOARD_HOTKEY_COMPONENT=<name>`` registers the global hotkeys under another KGlobalAccel
+component (tests: never touch the user's real "soundboard" bindings).
 """
 from __future__ import annotations
 
@@ -50,6 +52,7 @@ class Components:
     router: object
     window: object
     importer: object = None
+    hotkeys: object = None
 
     _done: bool = False
 
@@ -61,6 +64,12 @@ class Components:
         try:
             if self.importer is not None:
                 self.importer.abort_all()  # removes partial downloads
+        except Exception:
+            pass
+        try:
+            if self.hotkeys is not None:
+                # unblocks global shortcuts; keeps the bindings but marks them inactive
+                self.hotkeys.shutdown()
         except Exception:
             pass
         try:
@@ -76,6 +85,7 @@ def build(config_path=None, start_router: bool = True) -> Components:
     """Create and wire every component. Requires an existing QApplication."""
     from .audio_engine import AudioEngine
     from .config import Library
+    from .hotkeys import HotkeyController
     from .pipewire_router import PipeWireRouter
     from .ui.main_window import MainWindow
     from .web_import import WebImporter
@@ -100,10 +110,13 @@ def build(config_path=None, start_router: bool = True) -> Components:
         router.start()
     sync_router_target()
 
-    window = MainWindow(library, engine, router)
+    # Global hotkeys (KDE KGlobalAccel); degrades to "not available" without it.
+    hotkeys = HotkeyController(library, engine)
+
+    window = MainWindow(library, engine, router, hotkeys=hotkeys)
     importer = WebImporter(library, window)
     _wire_importer(importer, window)
-    return Components(library, engine, router, window, importer)
+    return Components(library, engine, router, window, importer, hotkeys)
 
 
 def _wire_importer(importer, window) -> None:

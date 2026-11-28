@@ -8,6 +8,7 @@ from pathlib import Path
 
 from PySide6.QtCore import (
     QAbstractListModel,
+    QEvent,
     QMimeData,
     QModelIndex,
     QPoint,
@@ -28,9 +29,12 @@ from PySide6.QtWidgets import (
     QStyle,
     QStyledItemDelegate,
     QStyleOptionViewItem,
+    QToolTip,
 )
 
 from . import theme
+from .hotkey_edit import PLACEHOLDER as HOTKEY_PLACEHOLDER
+from .hotkey_edit import hotkey_display, hotkey_parts, keycap_font, keycaps_width, paint_keycaps
 from .icons import SoundIconCache, draw_symbol
 
 MIME_SOUND_ID = "application/x-soundboard-sound-id"
@@ -100,6 +104,9 @@ class SoundModel(QAbstractListModel):
         if role == Qt.ToolTipRole:
             dur = format_duration(self._durations.get(s.id))
             head = f"{s.name}  ·  {dur}" if dur else s.name
+            hk = hotkey_display(getattr(s, "hotkey_play", None))
+            if hk:
+                head += f"\nScorciatoia: {hk}"
             return f"{head}\nDoppio clic per riprodurre"
         return None
 
@@ -288,9 +295,31 @@ class GridDelegate(QStyledItemDelegate):
         t = self.tile_rect(cell)
         return QRectF(t.center().x() - self.ICON / 2.0, t.top() + self.TOP - lift, self.ICON, self.ICON)
 
-    def secondary_text(self, index) -> str:
-        # step 2 will show the hotkey here
-        return format_duration(index.data(DurationRole))
+    def secondary_text(self, index) -> tuple[str, bool]:
+        """(text, is_placeholder): the play hotkey, or the "add a hotkey" placeholder."""
+        sound = index.data(SoundRole)
+        hk = hotkey_display(getattr(sound, "hotkey_play", None)) if sound is not None else ""
+        return (hk, False) if hk else (HOTKEY_PLACEHOLDER, True)
+
+    @staticmethod
+    def sub_font(base: QFont) -> QFont:
+        small = QFont(base)
+        small.setPointSizeF(max(7.0, base.pointSizeF() * 0.85))
+        small.setWeight(QFont.DemiBold)
+        return small
+
+    def sub_rect(self, cell: QRect) -> QRectF:
+        tile = self.tile_rect(cell)
+        y = tile.top() + self.TOP + self.ICON + 8 + self.NAME_H
+        return QRectF(tile.left() + 4, y, tile.width() - 8, self.SUB_H)
+
+    def hotkey_hit_rect(self, cell: QRect, index, font: QFont) -> QRectF:
+        """Clickable area of the hotkey line (the text plus a little padding)."""
+        sub = self.sub_rect(cell)
+        text, _ = self.secondary_text(index)
+        w = min(sub.width(), QFontMetrics(self.sub_font(font)).horizontalAdvance(text) + 12)
+        w = max(w, 44.0)
+        return QRectF(sub.center().x() - w / 2, sub.top() - 1, w, sub.height() + 3)
 
     def paint(self, p: QPainter, option: QStyleOptionViewItem, index):
         sound = index.data(SoundRole)
@@ -359,15 +388,25 @@ class GridDelegate(QStyledItemDelegate):
         p.setPen(QColor(theme.TEXT))
         p.drawText(QRectF(tile.left() + 4, y, text_w, self.NAME_H), Qt.AlignHCenter | Qt.AlignVCenter,
                    fm.elidedText(sound.name, Qt.ElideRight, text_w))
-        sub = self.secondary_text(index)
+        sub, placeholder = self.secondary_text(index)
         if sub:
-            small = QFont(option.font)
-            small.setPointSizeF(max(7.0, option.font.pointSizeF() * 0.85))
-            small.setWeight(QFont.DemiBold)
+            small = self.sub_font(option.font)
             p.setFont(small)
-            p.setPen(QColor(theme.TEXT_FAINT))
-            p.drawText(QRectF(tile.left() + 4, y + self.NAME_H, text_w, self.SUB_H),
-                       Qt.AlignHCenter | Qt.AlignVCenter, sub)
+            line_hover = self._view.hotkey_hover_id() == sound.id
+            if line_hover:
+                hit = self.hotkey_hit_rect(option.rect, index, option.font)
+                p.setPen(Qt.NoPen)
+                p.setBrush(QColor(255, 255, 255, 16))
+                p.drawRoundedRect(hit, 5, 5)
+                color = QColor(theme.ACCENT)
+            elif placeholder:
+                color = QColor(theme.TEXT_FAINT)
+                color.setAlphaF(0.95 if hover or selected else 0.6)
+            else:
+                color = QColor(theme.TEXT_DIM)
+            p.setPen(color)
+            p.drawText(self.sub_rect(option.rect), Qt.AlignHCenter | Qt.AlignVCenter,
+                       QFontMetrics(small).elidedText(sub, Qt.ElideRight, text_w))
         p.restore()
 
     def paint_drag_pixmap(self, index, dpr: float) -> QPixmap:
@@ -450,19 +489,28 @@ class ListDelegate(QStyledItemDelegate):
         p.drawPixmap(icon_rect.topLeft(), self._icons.pixmap(sound.id, sound.name, sound.icon,
                                                              self.ICON, 7, dpr))
 
-        # right side: button, duration
+        # right side: button, duration, play hotkey
         btn = self.button_rect(option.rect)
         right = btn.left() - 8
         dur = format_duration(index.data(DurationRole))
         small = QFont(option.font)
         small.setPointSizeF(max(7.5, option.font.pointSizeF() * 0.9))
+        parts = hotkey_parts(getattr(sound, "hotkey_play", None))
+        dw = QFontMetrics(small).horizontalAdvance("00:00")
         if dur:
-            fm_s = QFontMetrics(small)
-            dw = fm_s.horizontalAdvance("00:00")
             p.setFont(small)
             p.setPen(QColor(theme.TEXT_FAINT if not playing else theme.TEXT_DIM))
             p.drawText(QRectF(right - dw, row.top(), dw, row.height()), Qt.AlignVCenter | Qt.AlignRight, dur)
+        if dur or parts:  # keep the keycaps in one column even when a duration is unknown
             right -= dw + 12
+        if parts:
+            kf = keycap_font(option.font, 0.8)
+            kw = keycaps_width(parts, kf)
+            x0 = icon_rect.right() + 12
+            if right - kw > x0 + 60:
+                paint_keycaps(p, right - kw, row.center().y(), parts, kf, height=19,
+                              fill=theme.SURFACE_3, text=theme.TEXT_DIM, edge="#141518")
+                right -= kw + 12
 
         if hover or playing:
             p.setPen(Qt.NoPen)
@@ -516,6 +564,7 @@ class SoundView(QListView):
     """Grid ("grid") or list ("list") view over the shared filter proxy."""
 
     triggerRequested = Signal(str)            # double-click / Enter (single click only selects)
+    hotkeyEditRequested = Signal(str)         # click on a grid tile's hotkey line
     stopRequested = Signal(str)               # list row stop button
     contextMenuRequested = Signal(str, QPoint)  # sound id ("" = empty area), global pos
     moveRequested = Signal(str, int)          # sound id, new index in the full library list
@@ -533,6 +582,7 @@ class SoundView(QListView):
         self._drop_insert: int | None = None  # proxy insert position while reordering
         self._drop_target: str | None = None  # sound id under an image drag
         self._drag_files = False
+        self._hk_hover: str | None = None     # sound id whose hotkey line is under the mouse
         self._t0 = time.monotonic()
 
         self.setModel(proxy)
@@ -614,6 +664,35 @@ class SoundView(QListView):
     def drop_target_id(self) -> str | None:
         return self._drop_target
 
+    def hotkey_hover_id(self) -> str | None:
+        return self._hk_hover
+
+    def hotkey_line_at(self, pos: QPoint) -> str | None:
+        """Sound id when pos is on a grid tile's hotkey line, else None."""
+        if self._mode != "grid":
+            return None
+        idx = self.indexAt(pos)
+        if not idx.isValid():
+            return None
+        if self._delegate.hotkey_hit_rect(self.visualRect(idx), idx, self.font()).contains(QPointF(pos)):
+            return self.sound_id_at(idx)
+        return None
+
+    def _set_hotkey_hover(self, sid: str | None) -> None:
+        if sid == self._hk_hover:
+            return
+        old, self._hk_hover = self._hk_hover, sid
+        for s in (old, sid):
+            if s:
+                row = self._source.row_of(s)
+                pidx = self._proxy.mapFromSource(self._source.index(row)) if row >= 0 else QModelIndex()
+                if pidx.isValid():
+                    self.viewport().update(self.visualRect(pidx))
+        if sid:
+            self.viewport().setCursor(Qt.PointingHandCursor)
+        else:
+            self.viewport().unsetCursor()
+
     def set_animating(self, on: bool) -> None:
         if on and self.isVisible():
             if not self._anim.isActive():
@@ -673,6 +752,26 @@ class SoundView(QListView):
         self._press_index = self.indexAt(self._press_pos) if e.button() == Qt.LeftButton else QModelIndex()
         super().mousePressEvent(e)
 
+    def mouseMoveEvent(self, e):
+        if e.buttons() == Qt.NoButton:
+            self._set_hotkey_hover(self.hotkey_line_at(e.position().toPoint()))
+        super().mouseMoveEvent(e)
+
+    def leaveEvent(self, e):
+        self._set_hotkey_hover(None)
+        super().leaveEvent(e)
+
+    def viewportEvent(self, e):
+        if e.type() == QEvent.ToolTip and self._mode == "grid":
+            sid = self.hotkey_line_at(e.pos())
+            if sid:
+                s = self._source.sound_at(self._source.row_of(sid))
+                has = bool(s is not None and getattr(s, "hotkey_play", None))
+                QToolTip.showText(e.globalPos(), "Clic per cambiare la scorciatoia" if has
+                                  else "Clic per assegnare una scorciatoia", self.viewport())
+                return True
+        return super().viewportEvent(e)
+
     def mouseDoubleClickEvent(self, e):
         # Single click only selects (so settings can be changed without playing); a double
         # click plays, right on the second press for the lowest latency.
@@ -680,6 +779,13 @@ class SoundView(QListView):
         idx = self.indexAt(pos)
         self._press_pos = pos
         self._press_index = QModelIndex()  # the matching release must not act again
+        hk_sid = self.hotkey_line_at(pos) if e.button() == Qt.LeftButton else None
+        if hk_sid:
+            # the hotkey line never plays; the second press stole the focus from the
+            # capture started by the first click, so start it again
+            e.accept()
+            self.hotkeyEditRequested.emit(hk_sid)
+            return
         super().mousePressEvent(e)         # keep normal selection behaviour
         if e.button() != Qt.LeftButton or not idx.isValid():
             return
@@ -703,6 +809,9 @@ class SoundView(QListView):
         self._press_index = QModelIndex()
         sid = self.sound_id_at(idx)
         if not sid:
+            return
+        if self.hotkey_line_at(pos) == sid:
+            self.hotkeyEditRequested.emit(sid)
             return
         # A single click only selects; the one exception is the list row's play/stop button,
         # an explicit control that acts on a single click.

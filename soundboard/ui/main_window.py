@@ -26,6 +26,7 @@ from PySide6.QtWidgets import (
 from ..config import SUPPORTED_IMAGE_EXTS, SUPPORTED_MEDIA_EXTS
 from . import theme
 from .dialogs import EditSoundDialog, choose_audio_files, choose_image, confirm_delete
+from .hotkey_edit import HotkeyBridge, capture_active
 from .icons import SoundIconCache, draw_symbol, symbol_icon, symbol_pixmap
 from .panels import (
     OTHER_POLICY_OPTIONS,
@@ -371,12 +372,16 @@ class BottomBar(QWidget):
 # --- Main window -------------------------------------------------------------------
 
 class MainWindow(QMainWindow):
-    def __init__(self, library, engine, router, parent=None):
+    def __init__(self, library, engine, router, hotkeys=None, parent=None):
+        """``hotkeys``: the HotkeyController (soundboard/hotkeys.py), or None. Without it (or when it
+        is unavailable) the hotkey controls show a "non disponibili" state but still store keys."""
         super().__init__(parent)
         theme.apply_theme(QApplication.instance())
         self.library = library
         self.engine = engine
         self.router = router
+        self.hotkeys = hotkeys
+        self.hotkey_bridge = HotkeyBridge(library, hotkeys, self)
         self._icons = SoundIconCache()
         self._panel_pref = {"wide": True, "narrow": False}
         self.setWindowTitle("Soundboard")
@@ -464,6 +469,8 @@ class MainWindow(QMainWindow):
         ab.addWidget(self.add_btn)
         self._actions_stretch_index = ab.count()
         ab.addSpacing(4)
+        self.hotkeys_btn = IconToolButton("keyboard", "Scorciatoie globali attive", checkable=True)
+        ab.addWidget(self.hotkeys_btn)
         self.grid_btn = IconToolButton("grid", "Vista a griglia", checkable=True)
         self.list_btn = IconToolButton("list", "Vista a elenco", checkable=True)
         self.grid_btn.setAutoExclusive(True)
@@ -485,12 +492,12 @@ class MainWindow(QMainWindow):
         self.views.addWidget(self.empty)
         cl.addWidget(self.views, 1)
 
-        self.detail = DetailPanel(library, engine, self._icons)
+        self.detail = DetailPanel(library, engine, self._icons, hotkeys=self.hotkey_bridge)
         self.detail.set_duration_provider(self._duration)
         spl.addWidget(self.detail)
         self.pages.addWidget(sounds_page)
 
-        self.settings_page = SettingsPage(self.controller)
+        self.settings_page = SettingsPage(self.controller, hotkeys=self.hotkey_bridge)
         self.pages.addWidget(self.settings_page)
 
         self.bottom = BottomBar(self.controller, lambda: self.show_page(1))
@@ -507,8 +514,16 @@ class MainWindow(QMainWindow):
         self.grid_btn.clicked.connect(lambda: self.set_view_mode("grid"))
         self.list_btn.clicked.connect(lambda: self.set_view_mode("list"))
         self.panel_btn.clicked.connect(self._on_panel_toggle)
+        self.hotkeys_btn.clicked.connect(lambda on: self.hotkey_bridge.set_enabled(on))
+        self.hotkey_bridge.changed.connect(self._sync_hotkeys_btn)
+        if hotkeys is not None:
+            try:
+                hotkeys.error.connect(lambda msg: self.show_message(msg, "error"))
+            except AttributeError:
+                pass
         for v in (self.grid, self.list):
             v.triggerRequested.connect(self.trigger)
+            v.hotkeyEditRequested.connect(self.edit_hotkey)
             v.stopRequested.connect(self.engine.stop)
             v.contextMenuRequested.connect(self._context_menu)
             v.moveRequested.connect(self._move_sound)
@@ -524,13 +539,15 @@ class MainWindow(QMainWindow):
         self.proxy.rowsInserted.connect(self._update_center)
         self.proxy.rowsRemoved.connect(self._update_center)
 
-        # --- shortcuts
-        QShortcut(QKeySequence(Qt.Key_Escape), self, activated=self.stop_all,
+        # --- shortcuts (never while a hotkey field is recording a key)
+        def unless_capturing(fn):
+            return lambda: None if capture_active() else fn()
+        QShortcut(QKeySequence(Qt.Key_Escape), self, activated=unless_capturing(self.stop_all),
                   context=Qt.WindowShortcut)
-        QShortcut(QKeySequence.Find, self, activated=self.focus_search)
-        QShortcut(QKeySequence("Ctrl+O"), self, activated=self.add_sounds)
+        QShortcut(QKeySequence.Find, self, activated=unless_capturing(self.focus_search))
+        QShortcut(QKeySequence("Ctrl+O"), self, activated=unless_capturing(self.add_sounds))
         for v in (self.grid, self.list):
-            QShortcut(QKeySequence.Delete, v, activated=self.delete_selected,
+            QShortcut(QKeySequence.Delete, v, activated=unless_capturing(self.delete_selected),
                       context=Qt.WidgetWithChildrenShortcut)
 
         # --- initial state
@@ -538,6 +555,7 @@ class MainWindow(QMainWindow):
         self._web_importer = None
         self._restore_geometry()
         self._sync_view_mode()
+        self._sync_hotkeys_btn()
         self._update_center()
         self._update_panel_visibility()
 
@@ -613,6 +631,29 @@ class MainWindow(QMainWindow):
     def _on_panel_toggle(self) -> None:
         self._panel_pref[self._regime()] = self.panel_btn.isChecked()
         self._update_panel_visibility()
+
+    # --- global hotkeys
+    def _sync_hotkeys_btn(self) -> None:
+        on = self.hotkey_bridge.enabled()
+        self.hotkeys_btn.setChecked(on)
+        tip = "Scorciatoie globali attive" if on else "Scorciatoie globali disattivate"
+        if not self.hotkey_bridge.available():
+            tip += "\n(non disponibili su questo sistema)"
+        self.hotkeys_btn.setToolTip(tip)
+
+    def edit_hotkey(self, sound_id: str, field: str = "hotkey_play") -> None:
+        """Select ``sound_id`` and start recording its hotkey in the detail panel (shown if hidden)."""
+        if self.library.get(sound_id) is None:
+            return
+        self._selected_id = sound_id
+        self.current_view().select_sound(sound_id)
+        self.detail.set_sound(sound_id)
+        if not self.detail.isVisible():
+            self._panel_pref[self._regime()] = True
+            self._update_panel_visibility()
+            QTimer.singleShot(0, lambda: self.detail.start_hotkey_capture(field))
+        else:
+            self.detail.start_hotkey_capture(field)
 
     def current_view(self) -> SoundView:
         return self.list if self.library.settings.view_mode == "list" else self.grid

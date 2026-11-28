@@ -4,7 +4,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-from PySide6.QtCore import QObject, QRectF, QSize, Qt, QUrl, Signal
+from PySide6.QtCore import QObject, QRectF, QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QColor, QDesktopServices, QFont, QPainter
 from PySide6.QtMultimedia import QMediaDevices
 from PySide6.QtWidgets import (
@@ -28,6 +28,7 @@ from PySide6.QtWidgets import (
 from ..config import SUPPORTED_IMAGE_EXTS, default_download_dir, effective_download_dir
 from . import theme
 from .dialogs import choose_image, confirm_delete
+from .hotkey_edit import UNAVAILABLE_TEXT, HotkeyBridge, HotkeyRow
 from .icons import SoundIconCache, draw_symbol, symbol_icon, symbol_pixmap
 from .sound_views import format_duration
 from .widgets import RoundToggle, Segmented, StatusLabel, ToggleSwitch, VolumeSlider, hline
@@ -283,6 +284,41 @@ class _IconButton(QAbstractButton):
             self.imageDropped.emit(path)
 
 
+class _Notice(QFrame):
+    """Inline warning line: icon + wrapped text + optional link button."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setObjectName("hotkeyNotice")
+        self.setAttribute(Qt.WA_StyledBackground, True)
+        self.setStyleSheet(
+            f"QFrame#hotkeyNotice {{ background: {theme.qcolor(theme.WARNING, 0.09).name(QColor.HexArgb)};"
+            f" border-radius: 8px; }}")
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(10, 7, 8, 7)
+        lay.setSpacing(8)
+        self.icon = QLabel()
+        self.icon.setFixedSize(16, 16)
+        self.icon.setPixmap(symbol_pixmap("warning", 16, theme.WARNING, self.devicePixelRatioF()))
+        self.text = QLabel()
+        self.text.setWordWrap(True)
+        self.text.setStyleSheet(f"color: {theme.WARNING}; font-size: 12px;")
+        self.link = QPushButton()
+        self.link.setObjectName("link")
+        self.link.setCursor(Qt.PointingHandCursor)
+        self.link.setStyleSheet(f"color: {theme.ACCENT}; font-weight: 600;")
+        lay.addWidget(self.icon, 0, Qt.AlignTop)
+        lay.addWidget(self.text, 1)
+        lay.addWidget(self.link, 0, Qt.AlignVCenter)
+
+    def set_notice(self, text: str | None, link: str | None = None, tooltip: str = "") -> None:
+        self.setVisible(bool(text))
+        self.text.setText(text or "")
+        self.setToolTip(tooltip)
+        self.link.setVisible(bool(link))
+        self.link.setText(link or "")
+
+
 def _section_header(symbol: str, text: str) -> QWidget:
     w = QWidget()
     lay = QHBoxLayout(w)
@@ -305,12 +341,14 @@ class DetailPanel(QFrame):
     message = Signal(str, str)   # text, level ("info" | "error")
     WIDTH = 304
 
-    def __init__(self, library, engine, icons: SoundIconCache, parent=None):
+    def __init__(self, library, engine, icons: SoundIconCache, parent=None,
+                 hotkeys: HotkeyBridge | None = None):
         super().__init__(parent)
         self.setObjectName("detailPanel")
         self.setFixedWidth(self.WIDTH)
         self._library = library
         self._engine = engine
+        self._hk = hotkeys if hotkeys is not None else HotkeyBridge(library, None, self)
         self._id: str | None = None
         self._duration_fn = None
 
@@ -398,9 +436,9 @@ class DetailPanel(QFrame):
         self._play.setCursor(Qt.PointingHandCursor)
         self._play.setMinimumHeight(38)
         lay.addWidget(self._play)
-        lay.addSpacing(16)
+        lay.addSpacing(12)
         lay.addWidget(hline())
-        lay.addSpacing(14)
+        lay.addSpacing(11)
 
         # volume
         vol_row = QHBoxLayout()
@@ -421,9 +459,9 @@ class DetailPanel(QFrame):
         vol_row.addWidget(self._vol, 1)
         vol_row.addWidget(self._vol_spin)
         lay.addLayout(vol_row)
-        lay.addSpacing(14)
+        lay.addSpacing(11)
         lay.addWidget(hline())
-        lay.addSpacing(14)
+        lay.addSpacing(11)
 
         # play mode
         lay.addWidget(_section_header("restart", "Modalità di riproduzione"))
@@ -452,9 +490,9 @@ class DetailPanel(QFrame):
         self._mode_caption = QLabel()
         self._mode_caption.setObjectName("hint")
         lay.addWidget(self._mode_caption)
-        lay.addSpacing(14)
+        lay.addSpacing(11)
         lay.addWidget(hline())
-        lay.addSpacing(14)
+        lay.addSpacing(11)
 
         # options
         lay.addWidget(_section_header("sliders", "Opzioni"))
@@ -475,6 +513,31 @@ class DetailPanel(QFrame):
         self._loop.setCursor(Qt.PointingHandCursor)
         self._loop.setToolTip("Ripete il suono finché non lo fermi")
         lay.addWidget(self._loop)
+        lay.addSpacing(11)
+        lay.addWidget(hline())
+        lay.addSpacing(11)
+
+        # global hotkeys
+        lay.addWidget(_section_header("keyboard", "Scorciatoie"))
+        lay.addSpacing(10)
+        self._hk_rows: dict[str, HotkeyRow] = {}
+        for field, caption, tip in (
+                ("hotkey_play", "Riproduci", "Tasto globale che riproduce questo suono"),
+                ("hotkey_stop", "Ferma", "Tasto globale che ferma questo suono")):
+            row = HotkeyRow(caption, self._hk, caption_width=62, full_width_message=True)
+            row.caption.setToolTip(tip)
+            row.edit.set_checker(lambda key, f=field: self._hk.check(key, (self._id, f)))
+            row.edit.hotkeyChanged.connect(lambda value, f=field: self._save_hotkey(f, value))
+            row.edit.feedback.connect(lambda *_a, r=row: self._reveal(r))
+            row.edit.captureChanged.connect(lambda *_a, r=row: self._reveal(r))
+            self._hk_rows[field] = row
+            if field == "hotkey_stop":
+                lay.addSpacing(6)
+            lay.addWidget(row)
+        self._hk_notice = _Notice()
+        self._hk_notice.link.clicked.connect(lambda: self._hk.set_enabled(True))
+        lay.addSpacing(10)
+        lay.addWidget(self._hk_notice)
         lay.addStretch(1)
 
         self._delete = QPushButton("Elimina suono")
@@ -503,6 +566,7 @@ class DetailPanel(QFrame):
         library.sounds_changed.connect(self.refresh)
         library.settings_changed.connect(self.refresh)
         engine.playing_changed.connect(self._on_playing_changed)
+        self._hk.changed.connect(self._refresh_hotkey_notice)
         self.refresh()
 
     def resizeEvent(self, e):
@@ -518,9 +582,17 @@ class DetailPanel(QFrame):
         body = self._scroll.widget()
         if body is None or self._stack.currentIndex() != 1:
             return
-        rest = body.sizeHint().height() - self._icon.side()
+        lay = body.layout()
+        lay.invalidate()  # drop cached heights: the notice / icon size may have just changed
+        width = self._scroll.viewport().width() if self._scroll.isVisible() else self.WIDTH
+        sb = self._scroll.verticalScrollBar()
+        if not sb.isVisible():  # measure as if it were shown, or it would just appear and re-wrap
+            width -= sb.sizeHint().width()
+        # height for the real width: wrapped labels (hotkey notice) need more than sizeHint says
+        needed = lay.totalHeightForWidth(width) if lay.hasHeightForWidth() else body.sizeHint().height()
+        rest = needed - self._icon.side()
         avail = self._scroll.viewport().height() if self._scroll.isVisible() else self.height() - 70
-        side = max(96, min(160, avail - rest))
+        side = max(72, min(160, avail - rest))
         self._icon.set_side(side)
 
     # --- public
@@ -535,13 +607,28 @@ class DetailPanel(QFrame):
             return
         if self._name.hasFocus():
             self._commit_name()
+        for row in self._hk_rows.values():
+            row.edit.cancel_capture()
         self._id = sound_id
         self.refresh(force_name=True)
+
+    def hotkey_edit(self, field: str = "hotkey_play"):
+        return self._hk_rows[field].edit
+
+    def start_hotkey_capture(self, field: str = "hotkey_play") -> None:
+        """Scroll to the hotkey field of the shown sound and start recording a key."""
+        if not self._id or field not in self._hk_rows:
+            return
+        row = self._hk_rows[field]
+        self._scroll.ensureWidgetVisible(row, 0, 60)
+        row.edit.start_capture()
 
     def refresh(self, force_name: bool = False) -> None:
         s = self._library.get(self._id) if self._id else None
         if s is None:
             self._id = None
+            for row in self._hk_rows.values():
+                row.edit.cancel_capture()
             self._stack.setCurrentIndex(0)
             return
         if self._stack.currentIndex() != 1:
@@ -576,10 +663,51 @@ class DetailPanel(QFrame):
             self._stop_hint.setText(f"Segue il globale: {glob_txt}" if so is None
                                     else f"Personalizzato · globale: {glob_txt}")
             self._loop.setChecked(bool(getattr(s, "loop", False)))
+            for field, row in self._hk_rows.items():
+                row.set_hotkey(getattr(s, field, None), reset_message=force_name)
         finally:
             for w in widgets:
                 w.blockSignals(False)
         self._update_play_button()
+        self._refresh_hotkey_notice()
+
+    def _refresh_hotkey_notice(self) -> None:
+        if not self._id:
+            return
+        hk = self._hk
+        if not hk.available():
+            self._hk_notice.set_notice(
+                UNAVAILABLE_TEXT, None,
+                "Il servizio delle scorciatoie globali di KDE non è raggiungibile. I tasti assegnati "
+                "vengono salvati e si attiveranno quando sarà disponibile.")
+        elif not hk.enabled():
+            self._hk_notice.set_notice("Scorciatoie disattivate", "Attiva",
+                                       "Le scorciatoie globali sono disattivate per tutti i suoni.")
+        else:
+            failed = hk.failed_bindings()
+            lines = []
+            for action, label in ((f"play/{self._id}", "Riproduci"), (f"stop/{self._id}", "Ferma")):
+                reason = failed.get(action)
+                if reason:
+                    lines.append(f"{label}: {reason}")
+            self._hk_notice.set_notice("\n".join(lines) or None)
+        self._fit_icon()
+
+    def _reveal(self, widget) -> None:
+        """Keep a hotkey row (and its message line) visible in the scroll area."""
+        QTimer.singleShot(0, lambda: self._scroll.ensureWidgetVisible(widget, 0, 12)
+                          if widget.isVisible() else None)
+
+    def _save_hotkey(self, field: str, value) -> None:
+        if not self._id:
+            return
+        row = self._hk_rows[field]
+        try:
+            self._library.update_sound(self._id, **{field: value})
+        except (KeyError, ValueError) as exc:
+            s = self._library.get(self._id)
+            row.set_hotkey(getattr(s, field, None) if s else None)
+            row.show_message(str(exc), "error")
 
     # --- internals
     def _update_info(self, s) -> None:
@@ -745,10 +873,11 @@ class _ElidedLabel(QLabel):
 
 
 class SettingsPage(QFrame):
-    def __init__(self, controller: OutputController, parent=None):
+    def __init__(self, controller: OutputController, parent=None, hotkeys: HotkeyBridge | None = None):
         super().__init__(parent)
         self.setObjectName("contentCard")
         self._c = controller
+        self._hk = hotkeys if hotkeys is not None else HotkeyBridge(controller.library, None, self)
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         scroll = QScrollArea()
@@ -841,6 +970,29 @@ class SettingsPage(QFrame):
         play.body.addWidget(h2)
         col.addWidget(play)
 
+        # --- Global hotkeys
+        keys = _Card("keyboard", "Scorciatoie",
+                     "Riproduci e ferma i suoni con un tasto. I tasti dei singoli suoni si assegnano "
+                     "nel pannello dei dettagli.")
+        self.hk_switch = ToggleSwitch("Scorciatoie globali attive")
+        self.hk_switch.setToolTip("Disattivale per liberare i tasti senza perdere le assegnazioni")
+        keys.body.addWidget(self.hk_switch)
+        self.hk_stop_all = HotkeyRow("Ferma tutto", self._hk, caption_width=150, spacing=12,
+                                     max_edit_width=260)
+        self.hk_stop_all.caption.setToolTip("Tasto globale che ferma tutti i suoni")
+        self.hk_stop_all.edit.set_checker(
+            lambda key: self._hk.check(key, ("settings", "hotkey_stop_all")))
+        keys.body.addWidget(self.hk_stop_all)
+        h4 = QLabel("Funzionano anche quando la soundboard non è in primo piano (ad esempio in gioco). "
+                    "Le trovi anche in Impostazioni di sistema → Scorciatoie.")
+        h4.setObjectName("hint")
+        h4.setContentsMargins(162, 0, 0, 0)
+        h4.setWordWrap(True)
+        keys.body.addWidget(h4)
+        self.hk_status = StatusLabel()
+        keys.body.addLayout(_row("Stato", self.hk_status))
+        col.addWidget(keys)
+
         # --- Downloads from the web
         dl = _Card("folder", "Download",
                    "Cartella in cui vengono salvati i suoni scaricati dal web.")
@@ -890,8 +1042,28 @@ class SettingsPage(QFrame):
         self.dl_reset.clicked.connect(lambda: c.set_download_dir(None))
         c.changed.connect(self.sync)
         c.devicesChanged.connect(self._fill_combos)
+        self.hk_switch.toggled.connect(self._hk.set_enabled)
+        self.hk_stop_all.edit.hotkeyChanged.connect(self._save_stop_all)
+        self._hk.changed.connect(self._sync_hotkeys)
         self._fill_combos()
         self.sync()
+        self._sync_hotkeys(reset=True)
+
+    def _save_stop_all(self, value) -> None:
+        try:
+            self._c.library.update_settings(hotkey_stop_all=value)
+        except ValueError as exc:
+            self.hk_stop_all.set_hotkey(self._c.settings.hotkey_stop_all)
+            self.hk_stop_all.show_message(str(exc), "error")
+
+    def _sync_hotkeys(self, reset: bool = False) -> None:
+        s = self._c.settings
+        self.hk_switch.blockSignals(True)
+        self.hk_switch.setChecked(bool(s.hotkeys_enabled))
+        self.hk_switch.blockSignals(False)
+        self.hk_stop_all.set_hotkey(s.hotkey_stop_all, reset_message=reset)
+        text, level, tip = self._hk.status()
+        self.hk_status.set_status(text, level, tip)
 
     def _choose_download_dir(self) -> None:
         start = self._c.download_dir()

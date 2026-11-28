@@ -387,6 +387,15 @@ def draw_symbol(p: QPainter, name: str, rect: QRectF, color: QColor) -> None:
         p.setPen(_pen(color, 1.8))
         p.drawRoundedRect(QRectF(3.5, 5, 17, 14), 2.6, 2.6)
         p.drawLine(QPointF(14.5, 5.5), QPointF(14.5, 18.5))
+    elif name == "keyboard":
+        p.setPen(_pen(color, 1.8))
+        p.drawRoundedRect(QRectF(2.8, 6, 18.4, 12.5), 2.6, 2.6)
+        p.setPen(Qt.NoPen)
+        p.setBrush(color)
+        for y in (8.9, 11.9):
+            for x in (6.4, 9.6, 12.8, 16.0):
+                p.drawRoundedRect(QRectF(x - 0.95, y - 0.95, 1.9, 1.9), 0.5, 0.5)
+        p.drawRoundedRect(QRectF(7.6, 14.6, 8.8, 1.8), 0.9, 0.9)
     elif name == "sounds":
         p.setPen(_pen(color, 1.9))
         for x, h in ((5, 6), (9.5, 12), (14, 16), (18.5, 9)):
