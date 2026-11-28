@@ -7,8 +7,8 @@ Capture rules (HotkeyEdit):
   already bound reach us instead of firing;
 - Esc cancels, Backspace/Delete clears the binding, modifier-only presses just update the preview;
 - the first non-modifier key, with the modifiers held, is validated and committed;
-- focus-out, window deactivation, hide and destruction cancel; every exit path calls
-  ``set_capturing(False)`` exactly once.
+- focus-out, window deactivation, hide, destruction and the controller's 15 s safety unblock
+  (``capture_timed_out``) cancel; every exit path calls ``set_capturing(False)`` exactly once.
 """
 from __future__ import annotations
 
@@ -272,6 +272,10 @@ class HotkeyBridge(QObject):
                 hotkeys.status_changed.connect(self.changed)
             except AttributeError:
                 pass
+            try:
+                hotkeys.capture_timed_out.connect(self._on_capture_timed_out)
+            except AttributeError:
+                pass
 
     # --- state
     def available(self) -> bool:
@@ -374,6 +378,17 @@ class HotkeyBridge(QObject):
         self._capturers.discard(id(owner))
         if not self._capturers:
             self._set_capturing(False)
+
+    def _on_capture_timed_out(self) -> None:
+        """KDE shortcuts were unblocked by the safety net: a key bound in KDE would now fire its
+        action instead of reaching the widget, so end the capture as if Esc was pressed."""
+        cur = _active_capture
+        if cur is not None and id(cur) in self._capturers:
+            try:
+                cur.cancel_capture()
+            except RuntimeError:
+                pass
+        self._capturers.clear()   # the controller is already unblocked
 
     def _set_capturing(self, on: bool) -> None:
         if self.hotkeys is None:

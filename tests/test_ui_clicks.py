@@ -177,4 +177,30 @@ for mode in ("grid", "list"):
     lib.remove_sound(new_id); pump(0.05)
     check(f"{mode}: selection kept after remove", v.current_sound_id() == ids[3])
 w.close()
+
+# KDE's 15 s safety unblock (controller signal capture_timed_out) also ends the UI capture
+from PySide6.QtCore import Signal  # noqa: E402
+from soundboard.ui.hotkey_edit import HotkeyBridge, HotkeyEdit, capture_active  # noqa: E402
+
+
+class TimeoutHotkeys(FakeHotkeys):
+    capture_timed_out = Signal()
+
+
+thk = TimeoutHotkeys()
+tbridge = HotkeyBridge(lib, thk)
+tedit = HotkeyEdit(tbridge)
+tedit.show(); pump(0.05)
+tedit.start_capture(); pump(0.02)
+started = tedit.is_capturing() and capture_active() and thk.capturing_calls == [True]
+thk.capture_timed_out.emit(); pump(0.02)
+check("safety unblock cancels the capture", started and not tedit.is_capturing() and not capture_active(),
+      str(thk.capturing_calls))
+tedit.start_capture(); pump(0.02)
+check("capture restarts after a timeout (reference count balanced)",
+      tedit.is_capturing() and thk.capturing_calls == [True, False, True], str(thk.capturing_calls))
+QTest.keyClick(tedit, Qt.Key_Escape); pump(0.02)
+check("set_capturing balanced after a timeout", thk.capturing_calls == [True, False, True, False]
+      and not capture_active(), str(thk.capturing_calls))
+tedit.hide()
 sys.exit(summary())

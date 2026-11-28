@@ -31,6 +31,7 @@ from __future__ import annotations
 import ast
 import os
 import re
+import shlex
 import shutil
 import signal
 import subprocess
@@ -61,6 +62,12 @@ _NO_AUTOLOADING = 4
 
 CALL_TIMEOUT_MS = 1500
 CAPTURE_TIMEOUT_MS = 15_000      # safety net: blockGlobalShortcuts never lasts longer
+RETRY_MIN_MS = 2_000             # kglobalacceld hung (no reply): retry the sync/connection later
+RETRY_MAX_MS = 60_000
+
+# D-Bus errors meaning "the service did not answer in time" (circuit breaker, see _sync).
+_TIMEOUT_ERRORS = ("org.freedesktop.DBus.Error.NoReply", "org.freedesktop.DBus.Error.Timeout",
+                   "org.freedesktop.DBus.Error.TimedOut")
 
 STOP_ALL = "stop_all"
 
@@ -88,6 +95,7 @@ class HotkeyController(QObject):
 
     status_changed = Signal()          # availability / failed bindings changed
     error = Signal(str)                # translated
+    capture_timed_out = Signal()       # the 15 s safety net unblocked KDE: the UI ends its capture
 
     def __init__(self, library, engine, parent=None, *, service: str | None = None,
                  component: str | None = None):
@@ -107,6 +115,13 @@ class HotkeyController(QObject):
         self._failed_key: dict[str, tuple[str, bool]] = {}   # action -> (hotkey, enabled) tried
         self._capturing = False
         self._watchdog_pid = 0
+        # Detached process that marks our active keys inactive if this process dies uncleanly.
+        self._inactive_wd_pid = 0
+        self._inactive_wd_actions: tuple[str, ...] = ()
+        self._syncing = False
+        self._stalled = False            # a blocking call timed out during the current sync
+        self._need_cleanup = False       # a stalled sync may have skipped an unregister
+        self._retry_ms = RETRY_MIN_MS
         self._adopting = False
         self._signals_connected = False
         self.last_dispatch: tuple[str, float] | None = None   # (action, perf_counter) for tests
@@ -119,7 +134,11 @@ class HotkeyController(QObject):
         self._capture_timer = QTimer(self)
         self._capture_timer.setSingleShot(True)
         self._capture_timer.setInterval(CAPTURE_TIMEOUT_MS)
-        self._capture_timer.timeout.connect(lambda: self.set_capturing(False))
+        self._capture_timer.timeout.connect(self._on_capture_timeout)
+
+        self._retry_timer = QTimer(self)
+        self._retry_timer.setSingleShot(True)
+        self._retry_timer.timeout.connect(self._on_retry)
 
         try:
             self._watcher = QDBusServiceWatcher(
@@ -199,6 +218,12 @@ class HotkeyController(QObject):
     def is_capturing(self) -> bool:
         return self._capturing
 
+    def _on_capture_timeout(self) -> None:
+        was = self._capturing
+        self.set_capturing(False)
+        if was:
+            self.capture_timed_out.emit()
+
     def resync(self) -> None:
         """Re-apply every binding (retries failed ones). Safe to call any time."""
         if self._shut_down or not self._available:
@@ -212,6 +237,9 @@ class HotkeyController(QObject):
         them inactive so KDE stops grabbing the keys while the app is closed."""
         if self._shut_down:
             return
+        # First: a clean exit deactivates the keys itself, and the watchdog must not fire later
+        # (after an os.execv restart the PID lives on, or against a quickly relaunched instance).
+        self._stop_inactive_watchdog()
         try:
             self.set_capturing(False)
         except Exception:
@@ -219,6 +247,7 @@ class HotkeyController(QObject):
         self._shut_down = True
         self._sync_timer.stop()
         self._capture_timer.stop()
+        self._retry_timer.stop()
         try:
             self._library.sounds_changed.disconnect(self._schedule_sync)
             self._library.settings_changed.disconnect(self._schedule_sync)
@@ -244,8 +273,12 @@ class HotkeyController(QObject):
         if not reply:
             self._bus.send(msg)
             return None
+        if self._skip_blocking():
+            return None
         r = self._bus.call(msg, QDBus.CallMode.Block, CALL_TIMEOUT_MS)
         if r.type() != QDBusMessage.MessageType.ReplyMessage:
+            if r.errorName() in _TIMEOUT_ERRORS:
+                self._stalled = True
             if r.errorName() in ("org.freedesktop.DBus.Error.NoReply",
                                  "org.freedesktop.DBus.Error.ServiceUnknown",
                                  "org.freedesktop.DBus.Error.Disconnected"):
@@ -253,7 +286,14 @@ class HotkeyController(QObject):
             return None
         return r.arguments()
 
+    def _skip_blocking(self) -> bool:
+        """Circuit breaker: once a call of this sync timed out, skip the other blocking calls
+        (the sync is retried later) instead of waiting CALL_TIMEOUT_MS on each of them."""
+        return self._syncing and self._stalled
+
     def _set_shortcut(self, action_id: list[str], keys: list[int], flags: int) -> list[int] | None:
+        if self._skip_blocking():
+            return None
         if self._iface is not None:
             try:
                 r = QMetaObject.invokeMethod(
@@ -262,6 +302,8 @@ class HotkeyController(QObject):
                     Q_ARG("QList<int>", [int(k) for k in keys]), Q_ARG("uint", int(flags)))
                 err = self._iface.lastError()
                 if err.isValid() and err.type() != err.ErrorType.NoError:
+                    if err.name() in _TIMEOUT_ERRORS:
+                        self._stalled = True
                     print(f"soundboard: setShortcut: {err.message()}")
                     return None
                 return [int(k) for k in (r or [])]
@@ -284,6 +326,9 @@ class HotkeyController(QObject):
                 return None
             m = re.search(r"\[([0-9,\s]*)\]", out.stdout)
             return [int(x) for x in m.group(1).split(",") if x.strip()] if m else []
+        except subprocess.TimeoutExpired:
+            self._stalled = True
+            return None
         except Exception:
             traceback.print_exc()
             return None
@@ -304,7 +349,7 @@ class HotkeyController(QObject):
     def _foreign_owner_via_gdbus(self, key: int) -> str | None:
         """getGlobalShortcutsByKey (a(ssssssaiai): PySide6 can't decode it) via bounded gdbus."""
         gdbus = shutil.which("gdbus")
-        if not gdbus:
+        if not gdbus or self._skip_blocking():
             return None
         try:
             out = subprocess.run(
@@ -320,6 +365,8 @@ class HotkeyController(QObject):
                 #  contextUnique, contextFriendly, keys, defaultKeys)
                 if len(info) >= 4 and info[2] != self._component:
                     return _describe([info[2], info[0], info[3], info[1]])
+        except subprocess.TimeoutExpired:
+            self._stalled = True
         except Exception:
             traceback.print_exc()
         return None
@@ -335,12 +382,22 @@ class HotkeyController(QObject):
             reg = iface.isServiceRegistered(self._service)
             if not (reg.isValid() and reg.value()):
                 raise RuntimeError("service not registered")
+            # QDBusInterface introspects synchronously with the default 25 s timeout: probe the
+            # same call with our short timeout first, so a hung kglobalacceld can't freeze the UI.
+            probe = self._bus.call(QDBusMessage.createMethodCall(
+                self._service, _PATH, "org.freedesktop.DBus.Introspectable", "Introspect"),
+                QDBus.CallMode.Block, CALL_TIMEOUT_MS)
+            if probe.type() != QDBusMessage.MessageType.ReplyMessage \
+                    and probe.errorName() in _TIMEOUT_ERRORS:
+                self._schedule_retry()
+                raise RuntimeError(probe.errorMessage() or "no reply")
             gi = QDBusInterface(self._service, _PATH, _IFACE, self._bus, self)
             if not gi.isValid():
                 raise RuntimeError(gi.lastError().message())
             gi.setTimeout(CALL_TIMEOUT_MS)
             self._iface = gi
             self._available = True
+            self._retry_ms = RETRY_MIN_MS
         except Exception as exc:
             if not initial:
                 print(f"soundboard: global shortcuts not available: {exc}")
@@ -384,6 +441,25 @@ class HotkeyController(QObject):
 
     def _on_service_registered(self, _name: str) -> None:
         if not self._shut_down:
+            self._retry_timer.stop()
+            self._retry_ms = RETRY_MIN_MS
+            self._disconnect_signals()
+            self._connect_service()
+
+    def _schedule_retry(self) -> None:
+        """kglobalacceld did not answer: try again later, with a growing delay."""
+        if self._shut_down or self._retry_timer.isActive():
+            return
+        print(f"soundboard: kglobalaccel not responding, retrying in {self._retry_ms // 1000} s")
+        self._retry_timer.start(self._retry_ms)
+        self._retry_ms = min(self._retry_ms * 2, RETRY_MAX_MS)
+
+    def _on_retry(self) -> None:
+        if self._shut_down:
+            return
+        if self._available:
+            self._sync()                     # with cleanup: see _need_cleanup
+        else:
             self._disconnect_signals()
             self._connect_service()
 
@@ -398,7 +474,9 @@ class HotkeyController(QObject):
         self._failed_key.clear()
         self._capturing = False
         self._capture_timer.stop()
+        self._retry_timer.stop()
         self._stop_watchdog()
+        self._stop_inactive_watchdog()
         self.status_changed.emit()
 
     # ================================================================ capture watchdog
@@ -410,7 +488,8 @@ class HotkeyController(QObject):
         if not gdbus:
             return
         secs = CAPTURE_TIMEOUT_MS // 1000 + 2
-        cmd = (f"sleep {secs}; exec timeout 5 {gdbus} call --session --dest {self._service} "
+        cmd = (f"exec </dev/null >/dev/null 2>&1; "   # don't hold the caller's stdout/stderr
+               f"sleep {secs}; exec timeout 5 {gdbus} call --session --dest {self._service} "
                f"--object-path {_PATH} --method {_IFACE}.blockGlobalShortcuts false")
         try:
             ok, pid = QProcess.startDetached("/bin/sh", ["-c", cmd])
@@ -420,6 +499,50 @@ class HotkeyController(QObject):
 
     def _stop_watchdog(self) -> None:
         pid, self._watchdog_pid = self._watchdog_pid, 0
+        if pid > 0:
+            try:
+                os.kill(pid, signal.SIGTERM)
+            except OSError:
+                pass
+
+    # ================================================================ crash watchdog
+    def _update_inactive_watchdog(self) -> None:
+        """Keys registered with SetPresent stay grabbed by KDE after a crash (kglobalacceld does
+        not deactivate a component when its client disappears). One detached shell per process
+        waits for this PID to die, then calls setInactive for every active action. Re-spawned
+        when the set of active actions changes; killed by shutdown() (clean exit / os.execv)."""
+        active: tuple[str, ...] = ()
+        if self._available and not self._shut_down:
+            active = tuple(sorted(a for a, v in self._applied.items() if v[2]))
+        if active == self._inactive_wd_actions and (self._inactive_wd_pid or not active):
+            return
+        self._stop_inactive_watchdog()
+        self._inactive_wd_actions = active
+        gdbus, tail = shutil.which("gdbus"), shutil.which("tail")
+        if not active or not gdbus or not tail:
+            return
+        q = shlex.quote
+        to = shutil.which("timeout")
+        calls = "\n".join(
+            (f"{q(to)} 5 " if to else "")
+            + f"{q(gdbus)} call --session --timeout 3 --dest {q(self._service)} "
+              f"--object-path {_PATH} --method {_IFACE}.setInactive "
+              f"{q(repr(self._action_id(a, '')))}"
+            for a in active)
+        # tail runs in the background so that SIGTERM (trap) also ends it; it exits non-zero
+        # without --pid support (non-GNU tail): then do nothing.
+        cmd = (f"exec </dev/null >/dev/null 2>&1\ntrap 'kill $w; exit 0' TERM INT HUP\n"
+               f"{q(tail)} --pid={os.getpid()} -f /dev/null & w=$!\n"
+               f"wait $w || exit 0\n{calls}\n")
+        try:
+            ok, pid = QProcess.startDetached("/bin/sh", ["-c", cmd])
+            self._inactive_wd_pid = int(pid) if ok else 0
+        except Exception:
+            self._inactive_wd_pid = 0
+
+    def _stop_inactive_watchdog(self) -> None:
+        pid, self._inactive_wd_pid = self._inactive_wd_pid, 0
+        self._inactive_wd_actions = ()
         if pid > 0:
             try:
                 os.kill(pid, signal.SIGTERM)
@@ -452,8 +575,23 @@ class HotkeyController(QObject):
     def _sync(self, cleanup_stale: bool = False) -> None:
         if self._shut_down or not self._available:
             return
+        self._syncing, self._stalled = True, False
         try:
-            self._do_sync(cleanup_stale)
+            self._do_sync(cleanup_stale or self._need_cleanup)
+        except Exception:
+            traceback.print_exc()
+        finally:
+            stalled = self._stalled
+            self._syncing = self._stalled = False
+        if stalled:
+            self._need_cleanup = True
+            self._schedule_retry()
+        else:
+            self._need_cleanup = False
+            self._retry_timer.stop()
+            self._retry_ms = RETRY_MIN_MS
+        try:
+            self._update_inactive_watchdog()
         except Exception:
             traceback.print_exc()
 
@@ -522,6 +660,10 @@ class HotkeyController(QObject):
                     if owner and owner[0] != self._component:   # lost a race: give it back
                         self._set_shortcut(aid, [], _NO_AUTOLOADING)
                         reason = tr("Already used by {owner}", owner=_describe(owner))
+            if self._stalled:
+                # KDE stopped answering: the verdict for this key is unreliable. Leave it (and
+                # the rest) neither applied nor failed: the retry binds them again.
+                break
             if reason is None:
                 self._applied[action] = (hk, friendly, enabled)
                 if not enabled:
