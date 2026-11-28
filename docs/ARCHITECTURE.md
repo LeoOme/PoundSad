@@ -266,7 +266,21 @@ that is already there) and would otherwise be translated.
 - `hotkeys_enabled = False` and app shutdown call `setInactive`. The keys stay reserved and listed
   in System Settings, but KDE stops grabbing them.
 - While the UI captures a key (`HotkeyEdit`), `set_capturing(True)` calls `blockGlobalShortcuts`,
-  so existing global shortcuts reach the capture widget. A 15 s safety timeout always unblocks.
+  so existing global shortcuts reach the capture widget. A 15 s safety timeout always unblocks;
+  when it fires, the controller emits `capture_timed_out` and `HotkeyBridge` cancels the capture
+  as if Esc was pressed, so the widget never waits for keys that KDE has taken back.
+- Capture refuses (not only warns about) Enter, Tab, Backtab, Space, and Shift+Esc/Backspace
+  without Ctrl/Alt/Meta: they drive keyboard navigation in every app. Other lone keys (letters)
+  are still accepted with a warning; keys already stored in the config load as before.
+- **Crash cleanup.** kglobalacceld keeps grabbing keys registered with `SetPresent` after their
+  client dies. While shortcuts are active, one detached `/bin/sh` per process waits on our PID
+  (`tail --pid`) and then calls `setInactive` for each active action through `gdbus` (5 s
+  `timeout` each). It is re-spawned only when the set of active actions changes, and killed by
+  `shutdown()` (clean exit, and before the `os.execv` restart, which keeps the same PID).
+- **Hung kglobalaccel.** Before building the `QDBusInterface` (whose introspection waits 25 s),
+  a 1.5 s `Introspect` probe checks that the service answers. Inside a sync, the first call that
+  times out stops the remaining blocking calls; the sync is retried with a 2–60 s backoff, and
+  skipped actions are not recorded as failures.
 - PySide6 D-Bus limits: plain `QDBusMessage` calls work for basic types, but PySide6 can't read
   complex replies (`ai`, `aas`) or build a `u`. So `setShortcut`/`shortcut` go through
   `QMetaObject.invokeMethod` on a dynamic `QDBusInterface`, where QtDBus does the marshalling.
@@ -376,5 +390,8 @@ field differs from the defaults.
   sinks and a fake microphone (`sbtest_mic`), so test tones can never reach real apps, and they
   register shortcuts under a separate KGlobalAccel component. They exit with `SKIP` (code 2)
   while the user's own instance is running.
+- `test_router_logic` drives the router's parser and reconcile with synthetic `pw-dump` batches
+  and recorded commands: it never touches the real graph. `test_hotkeys_watchdog` re-runs itself
+  under `dbus-run-session` (a private bus with a fake kglobalaccel) and stubs `gdbus`.
 - `tools/make_screenshots.py` builds a demo library with the same fakes and saves the README
   screenshots offscreen.
