@@ -437,6 +437,122 @@ check("loop: Ctrl+Q quits", rc == 0 and dt < 4 and shutdown_runs.count(id(parts)
       f"rc={rc} dt={dt:.1f} {cnt}")
 dispose(parts)
 
+# 11) SIGTERM / SIGHUP with a window that refuses to close (editor with unsaved edits):
+# app.quit() would be cancelled; the signal path must quit anyway and run the full shutdown.
+import signal  # noqa: E402
+from PySide6.QtWidgets import QDialog  # noqa: E402
+
+
+class RefusingDialog(QDialog):
+    def reject(self):   # like AudioEditorDialog.reject() when the user keeps editing
+        refused.append(1)
+
+
+def run_exec_once(actions, failsafe_ms=5000, failsafe_code=99):
+    """run_exec whose failsafe is cancelled afterwards (no stray app.exit in later loops)."""
+    fs = QTimer()
+    fs.setSingleShot(True)
+    fs.timeout.connect(lambda: app.exit(failsafe_code))
+    fs.start(failsafe_ms)
+    for ms, fn in actions:
+        QTimer.singleShot(ms, fn)
+    t0 = time.monotonic()
+    rc = app.exec()
+    fs.stop()
+    return rc, time.monotonic() - t0
+
+
+pump(5.2)   # let the failsafe timers of the run_exec() calls above expire first
+refused = []
+saved_handlers = {n: signal.getsignal(getattr(signal, n)) for n in sbapp._QUIT_SIGNALS}
+tick = QTimer()
+tick.timeout.connect(lambda: None)   # lets Python run signal handlers, as in main()
+tick.start(50)
+
+parts = launch("c0", tray_available=True)
+pump(0.2)
+dlg = RefusingDialog(parts.window)
+states = []
+
+
+def modal():   # nested event loop, as MainWindow opens the editor (dlg.exec())
+    states.append(dlg.exec())
+
+
+rc, _ = run_exec_once([(50, modal), (300, parts.request_quit)], failsafe_ms=1500, failsafe_code=77)
+check("refusing modal editor: app.quit() is cancelled (the bug's premise)", rc == 77 and refused,
+      f"rc={rc} refused={refused}")
+dlg.deleteLater()
+dispose(parts)
+
+parts = launch("c1", tray_available=True)
+pump(0.2)
+sbapp.install_signal_handlers(parts)
+dlg = RefusingDialog(parts.window)
+refused.clear()
+states.clear()
+rc, dt = run_exec_once([(50, modal), (300, lambda: os.kill(os.getpid(), signal.SIGTERM))])
+check("SIGTERM with a refusing modal editor: both loops exit, full shutdown once",
+      rc == 0 and dt < 4 and states and shutdown_runs.count(id(parts)) == 1 and parts.tray.quitting
+      and not refused, f"rc={rc} dt={dt:.1f} refused={refused} states={states}")
+parts.shutdown()   # main()'s finally: no-op
+check("SIGTERM: shutdown still once after main()'s finally", shutdown_runs.count(id(parts)) == 1)
+dlg.deleteLater()
+dispose(parts)
+
+parts = launch("c2", tray_available=True)
+pump(0.2)
+sbapp.install_signal_handlers(parts)
+dlg = RefusingDialog(parts.window)
+dlg.show()
+refused.clear()
+
+
+def hup_twice():
+    os.kill(os.getpid(), signal.SIGHUP)
+    os.kill(os.getpid(), signal.SIGHUP)   # an extra signal must not stack anything
+
+
+rc, dt = run_exec_once([(100, hup_twice)])
+check("SIGHUP (twice) with a refusing window: quits, shutdown once, nothing asked",
+      rc == 0 and dt < 4 and not refused and shutdown_runs.count(id(parts)) == 1, f"rc={rc} refused={refused}")
+dlg.deleteLater()
+dispose(parts)
+for n, h in saved_handlers.items():
+    signal.signal(getattr(signal, n), h)
+tick.stop()
+
+# 12) single-instance lock: a launch that loses the lock waits for the starting instance
+lock_path = sbapp._instance_lock_path()
+check("instance lock path has the test instance suffix", os.path.basename(lock_path)
+      == f"{sbapp.socket_name()}.lock" and "test_tray_" in lock_path, lock_path)
+check("instance lock: taken", sbapp._try_instance_lock() and sbapp._instance_lock_fd is not None)
+check("instance lock fd is not inherited (released at exec / restart)",
+      not os.get_inheritable(sbapp._instance_lock_fd))
+holder = {}
+QTimer.singleShot(2500, lambda: holder.setdefault("parts", launch("c3", minimized=True, tray_available=True)))
+t0 = time.monotonic()
+rc = run_child([])   # this process holds the lock and only listens after 2.5 s ("still building")
+dt = time.monotonic() - t0
+parts = holder.get("parts")
+check("lock held, not listening yet: second launch waits, forwards 'show', exits 0",
+      rc == 0 and dt > 2.5 and parts is not None and wait_for(lambda: parts.window.isVisible(), 3),
+      f"rc={rc} dt={dt:.1f}")
+if parts is not None:
+    dispose(parts)
+os.close(sbapp._instance_lock_fd)
+sbapp._instance_lock_fd = None
+# restart = exec of the same process: the lock is released by exec and taken again
+code = ("import os, sys; from soundboard import app as a; ok = a._try_instance_lock(); "
+        "os.execv(sys.executable, [sys.executable, '-c', 'import sys; from soundboard import app as a; "
+        "sys.exit(0 if a._try_instance_lock() else 3)']) if ok else sys.exit(2)")
+r = subprocess.run([sys.executable, "-c", code], cwd=PROJECT, capture_output=True, text=True, timeout=30)
+check("instance lock: re-taken after exec (request_restart)", r.returncode == 0, f"rc={r.returncode} {r.stderr[-300:]}")
+try:
+    os.unlink(lock_path)
+except OSError:
+    pass
+
 # ---------------------------------------------------------------------- cleanliness
 out = sh(f"gdbus call --session --dest org.kde.kglobalaccel --object-path /component/{COMP} "
          "--method org.kde.kglobalaccel.Component.shortcutNames 2>&1")

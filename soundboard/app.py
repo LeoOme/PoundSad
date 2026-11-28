@@ -2,7 +2,9 @@
 
 Command line: ``python3 -m soundboard [--minimized] [soundpad://sound/url/<url> | <http(s) url>]``.
 If an instance is already running, the link is forwarded to it (single-instance socket,
-newline-delimited ``show`` / ``open <uri>`` / ``ping`` messages) and this process exits.
+newline-delimited ``show`` / ``open <uri>`` / ``ping`` messages) and this process exits. A lock
+file (``$XDG_RUNTIME_DIR/<socket name>.lock``, flock) makes near-simultaneous launches wait for
+the instance that is still starting instead of becoming a second instance.
 ``--minimized`` (used by the login autostart entry, see autostart.py): with the "start minimized"
 setting and a system tray, only the tray icon appears; audio, router and hotkeys start as usual.
 
@@ -27,10 +29,13 @@ os.environ.setdefault("QT_AUDIO_BACKEND", "pulseaudio")
 os.environ.setdefault("QT_FFMPEG_DECODING_HW_DEVICE_TYPES", ",")
 os.environ.setdefault("QT_FFMPEG_ENCODING_HW_DEVICE_TYPES", ",")
 
+import errno  # noqa: E402
+import fcntl  # noqa: E402
 import re  # noqa: E402
 import signal  # noqa: E402
 import subprocess  # noqa: E402
 import sys  # noqa: E402
+import time  # noqa: E402
 from dataclasses import dataclass  # noqa: E402
 
 from PySide6.QtCore import QTimer  # noqa: E402
@@ -69,13 +74,30 @@ class Components:
     _done: bool = False
 
     def request_quit(self) -> None:
-        """Normal quit (tray "Quit", Ctrl+Q, SIGINT/SIGTERM): Qt closes the windows (the tray
-        lets them close), then aboutToQuit -> shutdown()."""
+        """Normal quit (tray "Quit", Ctrl+Q): Qt closes the windows (the tray lets them close),
+        then aboutToQuit -> shutdown(). A window may refuse (editor with unsaved edits asks)."""
         if self.tray is not None:
             self.tray.quitting = True
         app = QApplication.instance()
         if app is not None:
             app.quit()
+
+    def force_quit(self) -> None:
+        """Non-cancellable quit (SIGTERM/SIGHUP/SIGQUIT/SIGINT: logout, terminal closed, Ctrl+C):
+        no window is asked to close (a refusing window would cancel app.quit()), every event
+        loop just exits; then aboutToQuit and main()'s finally -> shutdown() (idempotent)."""
+        if self.tray is not None:
+            self.tray.quitting = True
+        try:
+            window = self.window
+            if window is not None and window.isVisible():   # as MainWindow.closeEvent does
+                self.library.update_settings(
+                    window_geometry=bytes(window.saveGeometry().toBase64()).decode("ascii"))
+        except Exception:
+            pass
+        app = QApplication.instance()
+        if app is not None:
+            app.exit(0)
 
     def request_restart(self) -> None:
         """Restart the app (settings: language change). Clean shutdown first (tray icon hidden,
@@ -275,10 +297,47 @@ def _handle_message(parts: Components, line: str) -> None:
             parts.importer.import_url(uri)
 
 
+_instance_lock_fd: int | None = None  # held for the process lifetime (released at exit / exec)
+
+
+def _instance_lock_path() -> str:
+    """Lock file next to the socket: ``$XDG_RUNTIME_DIR`` (else the config dir), same suffix."""
+    base = os.environ.get("XDG_RUNTIME_DIR") or ""
+    if not (base and os.path.isabs(base) and os.path.isdir(base)):
+        from .config import config_dir
+        base = str(config_dir())
+    return os.path.join(base, socket_name() + ".lock")
+
+
+def _try_instance_lock() -> bool:
+    """Take the single-instance lock (non-blocking). False: another process holds it (an
+    instance is starting up). On I/O errors the lock is skipped (True: start anyway)."""
+    global _instance_lock_fd
+    if _instance_lock_fd is not None:
+        return True
+    path = _instance_lock_path()
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)  # non-inheritable: freed at exec
+    except OSError as exc:
+        print(f"soundboard: cannot open the instance lock {path}: {exc}", flush=True)
+        return True
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError as exc:
+        os.close(fd)
+        if exc.errno in (errno.EWOULDBLOCK, errno.EAGAIN, errno.EACCES):
+            return False
+        print(f"soundboard: cannot lock {path}: {exc}", flush=True)
+        return True
+    _instance_lock_fd = fd
+    return True
+
+
 def _listen_for_instances(parts: Components) -> QLocalServer:
     name = socket_name()
     window = parts.window
-    QLocalServer.removeServer(name)  # stale socket after a crash
+    QLocalServer.removeServer(name)  # stale socket after a crash (main() holds the instance lock)
     server = QLocalServer(window)
 
     def on_connection():
@@ -351,6 +410,17 @@ def launch(app: QApplication, *, uri: str | None = None, minimized: bool = False
     return parts
 
 
+_INSTANCE_WAIT_S = 15.0
+_QUIT_SIGNALS = ("SIGINT", "SIGTERM", "SIGHUP", "SIGQUIT")
+
+
+def install_signal_handlers(parts: Components) -> None:
+    """Ctrl+C / SIGTERM (logout) / SIGHUP (terminal closed) / SIGQUIT -> non-cancellable clean
+    quit, so the internal sink, links and active shortcuts are always removed."""
+    for name in _QUIT_SIGNALS:
+        signal.signal(getattr(signal, name), lambda *_: parts.force_quit())
+
+
 def main() -> int:
     app = QApplication(sys.argv)
     from . import APP_NAME
@@ -359,15 +429,25 @@ def main() -> int:
     app.setDesktopFileName(APP_ID)  # Wayland app_id -> matches soundboard.desktop (taskbar icon)
 
     uri, minimized = parse_args(app.arguments()[1:])
-    if _notify_running_instance(uri, quiet=minimized and not uri):
+    quiet = minimized and not uri
+    if _notify_running_instance(uri, quiet=quiet):
         return 0
+    # No instance listening. Two near-simultaneous launches: the loser of the lock waits for
+    # the winner to listen (it is still building) and forwards its request there.
+    deadline = time.monotonic() + _INSTANCE_WAIT_S
+    while not _try_instance_lock():
+        if _notify_running_instance(uri, quiet=quiet):
+            return 0
+        if time.monotonic() > deadline:
+            print("soundboard: another instance is starting but does not answer; giving up",
+                  file=sys.stderr, flush=True)
+            return 1
+        time.sleep(0.2)
 
     parts = launch(app, uri=uri, minimized=minimized,
                    start_router=not _env_flag("SOUNDBOARD_NO_ROUTER"))
 
-    # Ctrl+C / SIGTERM (e.g. logout) -> clean quit, so the internal sink and links are removed.
-    signal.signal(signal.SIGINT, lambda *_: parts.request_quit())
-    signal.signal(signal.SIGTERM, lambda *_: parts.request_quit())
+    install_signal_handlers(parts)
     tick = QTimer()
     tick.start(250)
     tick.timeout.connect(lambda: None)  # lets the Python interpreter run signal handlers

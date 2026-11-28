@@ -23,7 +23,7 @@ import subprocess
 import time
 from dataclasses import dataclass
 
-from PySide6.QtCore import QObject, QProcess, QTimer, Signal
+from PySide6.QtCore import QObject, QProcess, QProcessEnvironment, QTimer, Signal
 
 from . import APP_NAME
 from .i18n import tr
@@ -65,6 +65,25 @@ _SINK_RETRY_S = 3.0
 _MAX_SINK_FAILURES = 5
 _MAX_LINK_FAILURES = 3
 _PENDING_TIMEOUT_S = 3.0
+_SINK_APPEAR_TIMEOUT_S = 10.0  # a loaded null sink whose node never shows up in pw-dump is unloaded
+
+
+def _c_locale_env() -> dict[str, str]:
+    """Environment of the helper processes (pactl, pw-link, pw-dump): the user's one (PULSE_SERVER,
+    XDG_RUNTIME_DIR, ...) with the C locale, so stderr messages that are parsed (pw-link's
+    "File exists") are not translated (pw-link calls setlocale)."""
+    env = dict(os.environ)
+    env.pop("LANGUAGE", None)
+    env["LC_ALL"] = "C"
+    env["LANG"] = "C"
+    return env
+
+
+def _set_c_locale(proc: QProcess) -> None:
+    penv = QProcessEnvironment()
+    for key, value in _c_locale_env().items():
+        penv.insert(key, value)
+    proc.setProcessEnvironment(penv)
 
 
 @dataclass
@@ -112,6 +131,7 @@ class PipeWireRouter(QObject):
         self._load_proc: QProcess | None = None
         self._last_load_attempt = 0.0
         self._sink_failures = 0
+        self._sink_wait_until = 0.0   # loaded module's node expected in the graph by then
         self._sink_id: int | None = None
         self._sink_seen_once = False
         self._prev_default_sink: str | None = None
@@ -172,8 +192,13 @@ class PipeWireRouter(QObject):
         # A sink creation still in flight: wait briefly so we can unload it too.
         if self._load_proc is not None and self._load_proc.state() != QProcess.NotRunning:
             if self._load_proc.waitForFinished(500):
-                mid = _as_int(bytes(self._load_proc.readAllStandardOutput()).decode(errors="replace").strip())
-                if mid is not None and self._load_proc.exitCode() == 0:
+                # finished fires inside waitForFinished: _run_async's finish() has already read
+                # stdout (and skipped _after_load, we are shut): take its stored result.
+                ok, out = getattr(self._load_proc, "sb_result", None) or (
+                    self._load_proc.exitCode() == 0,
+                    bytes(self._load_proc.readAllStandardOutput()).decode(errors="replace").strip())
+                mid = _as_int(out)
+                if mid is not None and ok:
                     self._module_id, self._owns_module = mid, True
 
         for proc in list(self._children):
@@ -231,7 +256,8 @@ class PipeWireRouter(QObject):
             return
         try:
             subprocess.run(args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                           stderr=subprocess.DEVNULL, timeout=min(remaining, 1.0), check=False)
+                           stderr=subprocess.DEVNULL, timeout=min(remaining, 1.0), check=False,
+                           env=_c_locale_env())
         except (OSError, subprocess.SubprocessError):
             pass
 
@@ -239,6 +265,7 @@ class PipeWireRouter(QObject):
         proc = QProcess(self)
         proc.setProgram(args[0])
         proc.setArguments(args[1:])
+        _set_c_locale(proc)
         self._children.add(proc)
         done = [False]
 
@@ -248,6 +275,7 @@ class PipeWireRouter(QObject):
             done[0] = True
             out = bytes(proc.readAllStandardOutput()).decode(errors="replace").strip()
             err = bytes(proc.readAllStandardError()).decode(errors="replace").strip()
+            proc.sb_result = (ok, out)  # read by shutdown() for an in-flight load-module
             self._children.discard(proc)
             proc.deleteLater()
             if on_done is not None and not self._shut:
@@ -269,6 +297,7 @@ class PipeWireRouter(QObject):
         mon = QProcess(self)
         mon.setProgram("pw-dump")
         mon.setArguments(["-m", "-N"])
+        _set_c_locale(mon)
         mon.setStandardErrorFile(QProcess.nullDevice())
         mon.readyReadStandardOutput.connect(self._on_monitor_output)
         mon.finished.connect(self._on_monitor_finished)
@@ -582,6 +611,7 @@ class PipeWireRouter(QObject):
                 self._module_id = None
                 self._owns_module = False
             return
+        self._sink_failures = 0
         props = self._nodes.get(sink_id, {})
         mid = _as_int(props.get("pulse.module.id"))
         if self._module_id is None or mid != self._module_id:
@@ -611,6 +641,17 @@ class PipeWireRouter(QObject):
         if self._loading or self._shut:
             return
         if self._sink_failures >= _MAX_SINK_FAILURES:
+            return
+        if self._module_id is not None and self._owns_module:
+            # Loaded, but its node is not in the graph (yet): never load a second one meanwhile.
+            if now < self._sink_wait_until:
+                return
+            # Never appeared (pactl and pw-dump on different servers?): unload it, count a failure.
+            mid, self._module_id, self._owns_module = self._module_id, None, False
+            self._sink_failures += 1
+            if self._sink_failures == 1:
+                self.error.emit(tr("Couldn't create the soundboard's internal audio device."))
+            self._run_async(["pactl", "unload-module", str(mid)], self._after_link_op, 2000)
             return
         wait = self._last_load_attempt + _SINK_RETRY_S - now
         if wait > 0:
@@ -652,9 +693,11 @@ class PipeWireRouter(QObject):
                     if err else tr("Couldn't create the soundboard's internal audio device."))
             self._reconcile_timer.start()
             return
-        self._sink_failures = 0
         self._module_id = mid
         self._owns_module = True
+        # _sink_failures is reset when the node shows up (_on_sink_changed); check it did.
+        self._sink_wait_until = time.monotonic() + _SINK_APPEAR_TIMEOUT_S
+        QTimer.singleShot(int(_SINK_APPEAR_TIMEOUT_S * 1000) + 50, self, self._reconcile)
         # WirePlumber may pick the new sink as default: restore the previous one.
         QTimer.singleShot(400, self, self._check_default_sink)
         QTimer.singleShot(2000, self, self._check_default_sink)

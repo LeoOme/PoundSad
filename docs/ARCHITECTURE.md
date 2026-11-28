@@ -99,6 +99,11 @@ python3 -m soundboard [--minimized] [soundpad://sound/url/<url> | <http(s) url>]
 If an instance is already running, the new process connects to the local socket
 `soundboard-single-instance` and sends one newline-terminated message: `show`, `open <uri>` or
 `ping`. Then it exits. The running instance shows its window and imports the link.
+If no instance answers, the process takes an exclusive `flock` on
+`$XDG_RUNTIME_DIR/soundboard-single-instance.lock`. A launch that finds the lock taken (an
+instance is still starting) keeps retrying the socket for up to 15 s instead of starting a
+second instance. SIGINT, SIGTERM, SIGHUP and SIGQUIT quit without asking any window, so the
+cleanup always runs.
 
 Environment variables for tests:
 
