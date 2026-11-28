@@ -407,6 +407,16 @@ def draw_symbol(p: QPainter, name: str, rect: QRectF, color: QColor) -> None:
         p.setBrush(QColor(theme.CHROME))
         for y, kx in ((7, 15), (12, 8.5), (17, 13)):
             p.drawEllipse(QPointF(kx, y), 2.3, 2.3)
+    elif name == "scissors":
+        # audio editor: two finger rings, blades crossing towards the top
+        p.setPen(_pen(color, 1.8))
+        p.drawEllipse(QPointF(7, 17.2), 2.9, 2.9)
+        p.drawEllipse(QPointF(17, 17.2), 2.9, 2.9)
+        p.drawLine(QPointF(8.9, 15), QPointF(17.2, 3.8))
+        p.drawLine(QPointF(15.1, 15), QPointF(6.8, 3.8))
+        p.setBrush(color)
+        p.setPen(Qt.NoPen)
+        p.drawEllipse(QPointF(12, 11.2), 1.1, 1.1)
     p.restore()
 
 

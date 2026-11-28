@@ -339,6 +339,7 @@ class DetailPanel(QFrame):
     """Shows and edits the selected sound."""
 
     message = Signal(str, str)   # text, level ("info" | "error")
+    editAudioRequested = Signal(str)   # sound_id: open the audio editor
     WIDTH = 304
 
     def __init__(self, library, engine, icons: SoundIconCache, parent=None,
@@ -428,6 +429,17 @@ class DetailPanel(QFrame):
         self._info.setAlignment(Qt.AlignCenter)
         lay.addSpacing(2)
         lay.addWidget(self._info)
+        # "Modificato" badge: shown when the sound has non-destructive audio edits
+        self._edited_badge = QLabel("Modificato")
+        self._edited_badge.setStyleSheet(
+            f"color: {theme.ACCENT}; background: {theme.qcolor(theme.ACCENT, 0.14).name(QColor.HexArgb)};"
+            " border-radius: 7px; padding: 1px 8px; font-size: 11px; font-weight: 600;")
+        badge_row = QHBoxLayout()
+        badge_row.setContentsMargins(0, 6, 0, 0)
+        badge_row.addStretch(1)
+        badge_row.addWidget(self._edited_badge)
+        badge_row.addStretch(1)
+        lay.addLayout(badge_row)
         lay.addSpacing(14)
 
         self._play = QPushButton("Riproduci")
@@ -435,7 +447,19 @@ class DetailPanel(QFrame):
         self._play.setIconSize(QSize(16, 16))
         self._play.setCursor(Qt.PointingHandCursor)
         self._play.setMinimumHeight(38)
-        lay.addWidget(self._play)
+        self._edit_audio = QPushButton("Modifica audio…")
+        self._edit_audio.setIcon(symbol_icon("scissors", theme.TEXT_DIM))
+        self._edit_audio.setIconSize(QSize(16, 16))
+        self._edit_audio.setCursor(Qt.PointingHandCursor)
+        self._edit_audio.setMinimumHeight(38)
+        self._edit_audio.setToolTip("Taglio, dissolvenze, amplificazione e normalizzazione "
+                                    "(il file originale non cambia)")
+        self._edit_audio.clicked.connect(lambda: self._id and self.editAudioRequested.emit(self._id))
+        play_row = QHBoxLayout()
+        play_row.setSpacing(8)
+        play_row.addWidget(self._play, 1)
+        play_row.addWidget(self._edit_audio)
+        lay.addLayout(play_row)
         lay.addSpacing(12)
         lay.addWidget(hline())
         lay.addSpacing(11)
@@ -644,6 +668,20 @@ class DetailPanel(QFrame):
                 self._name.setText(s.name)
                 self._name.setCursorPosition(0)
             self._update_info(s)
+            edited = s.has_edits()
+            self._edited_badge.setVisible(edited)
+            if edited:
+                tip = []
+                if s.trim_start_ms or s.trim_end_ms is not None:
+                    end = "fine" if s.trim_end_ms is None else f"{s.trim_end_ms / 1000:.2f} s"
+                    tip.append(f"Taglio: {s.trim_start_ms / 1000:.2f} s – {end}")
+                if s.fade_in_ms or s.fade_out_ms:
+                    tip.append(f"Dissolvenza: {s.fade_in_ms} ms / {s.fade_out_ms} ms")
+                if s.gain_db:
+                    tip.append(f"Amplificazione: {s.gain_db:+.1f} dB")
+                if s.normalize:
+                    tip.append("Normalizzato")
+                self._edited_badge.setToolTip("\n".join(tip) + "\nIl file originale non viene modificato.")
             v = round(s.volume * 100)
             self._vol.setValue(v)
             self._vol_spin.setValue(v)
@@ -872,6 +910,106 @@ class _ElidedLabel(QLabel):
         super().setText(self.fontMetrics().elidedText(self._full, Qt.ElideMiddle, max(20, self.width())))
 
 
+def _power_pixmap(size: int, color: str, dpr: float):
+    """Power symbol in the ui/icons.py style (24x24 grid, round 1.9 px strokes)."""
+    from PySide6.QtCore import QPointF
+    from PySide6.QtGui import QPen, QPixmap
+    side = max(1, int(round(size * dpr)))
+    pm = QPixmap(side, side)
+    pm.fill(Qt.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.Antialiasing, True)
+    p.scale(side / 24.0, side / 24.0)
+    pen = QPen(QColor(color), 1.9)
+    pen.setCapStyle(Qt.RoundCap)
+    p.setPen(pen)
+    p.drawArc(QRectF(4.5, 5, 15, 15), 130 * 16, 280 * 16)
+    p.drawLine(QPointF(12, 3.5), QPointF(12, 11))
+    p.end()
+    pm.setDevicePixelRatio(dpr)
+    return pm
+
+
+class StartupCard(_Card):
+    """Settings card "Avvio": start at login (XDG autostart file), start minimized, close to tray."""
+
+    message = Signal(str, str)   # text, level (toast)
+    _INDENT = ToggleSwitch.TRACK_W + 9   # align hints with the switch labels
+
+    def __init__(self, controller: OutputController, parent=None):
+        super().__init__("auto", "Avvio",
+                         "Avvia la soundboard insieme al sistema e tienila pronta nell'area di notifica.",
+                         parent)
+        for lb in self.findChildren(QLabel):   # the header icon: use a power symbol
+            if not lb.pixmap().isNull():
+                lb.setPixmap(_power_pixmap(22, theme.ACCENT, self.devicePixelRatioF()))
+                break
+        self._c = controller
+        self.autostart_switch = ToggleSwitch("Avvia all'accesso")
+        self.autostart_switch.setToolTip("Avvia la soundboard quando accedi al computer")
+        self.minimized_switch = ToggleSwitch("All'avvio automatico resta nell'area di notifica")
+        self.minimized_switch.setToolTip("All'accesso compare solo l'icona, senza aprire la finestra")
+        self.tray_switch = ToggleSwitch("Chiudendo la finestra resta attiva nell'area di notifica")
+        self.tray_switch.setToolTip("Chiudere la finestra non chiude la soundboard: usa Esci dal menu "
+                                    "dell'icona (o Ctrl+Q)")
+        hint = QLabel("Le scorciatoie globali funzionano solo mentre la soundboard è in esecuzione. "
+                      "Per chiuderla del tutto usa Esci dal menu dell'icona o Ctrl+Q.")
+        hint.setObjectName("hint")
+        hint.setWordWrap(True)
+        hint.setContentsMargins(self._INDENT, 0, 0, 0)
+        self.no_tray = QLabel("L'area di notifica non è disponibile su questo desktop: la soundboard "
+                              "non può restare attiva senza finestra, quindi chiudendo la finestra "
+                              "si chiude.")
+        self.no_tray.setObjectName("hint")
+        self.no_tray.setStyleSheet(f"color: {theme.WARNING};")
+        self.no_tray.setWordWrap(True)
+        self.no_tray.setContentsMargins(self._INDENT, 0, 0, 0)
+        for w in (self.autostart_switch, self.minimized_switch, self.tray_switch, hint, self.no_tray):
+            self.body.addWidget(w)
+
+        self.autostart_switch.toggled.connect(self._set_autostart)
+        self.minimized_switch.toggled.connect(
+            lambda on: self._c.library.update_settings(start_minimized=bool(on)))
+        self.tray_switch.toggled.connect(
+            lambda on: self._c.library.update_settings(close_to_tray=bool(on)))
+        controller.changed.connect(self.sync)
+        try:
+            from PySide6.QtWidgets import QSystemTrayIcon
+            available = bool(QSystemTrayIcon.isSystemTrayAvailable())
+        except Exception:
+            available = False
+        self.set_tray_available(available)   # the TrayController overrides this
+
+    def set_tray_available(self, on: bool) -> None:
+        self._tray = bool(on)
+        self.minimized_switch.setEnabled(self._tray)
+        self.tray_switch.setEnabled(self._tray)
+        self.no_tray.setVisible(not self._tray)
+        self.sync()
+
+    def _set_autostart(self, on: bool) -> None:
+        from .. import autostart
+        try:
+            autostart.set_enabled(on)
+        except OSError as exc:
+            self.message.emit(f"Impossibile modificare l'avvio automatico: {exc}", "error")
+        self.sync()
+
+    def sync(self) -> None:
+        from .. import autostart
+        s = self._c.settings
+        for sw, value in ((self.autostart_switch, autostart.is_enabled()),
+                          (self.minimized_switch, s.start_minimized),
+                          (self.tray_switch, s.close_to_tray)):
+            sw.blockSignals(True)
+            sw.setChecked(bool(value))
+            sw.blockSignals(False)
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        self.sync()   # the autostart file may have changed outside the app
+
+
 class SettingsPage(QFrame):
     def __init__(self, controller: OutputController, parent=None, hotkeys: HotkeyBridge | None = None):
         super().__init__(parent)
@@ -992,6 +1130,10 @@ class SettingsPage(QFrame):
         self.hk_status = StatusLabel()
         keys.body.addLayout(_row("Stato", self.hk_status))
         col.addWidget(keys)
+
+        # --- Start at login / tray (soundboard/autostart.py, soundboard/tray.py)
+        self.startup = StartupCard(controller)
+        col.addWidget(self.startup)
 
         # --- Downloads from the web
         dl = _Card("folder", "Download",

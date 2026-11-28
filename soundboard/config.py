@@ -40,7 +40,8 @@ _ENUM_FIELDS = {
     "other_sounds_policy": OTHER_SOUNDS_POLICIES,
     "same_sound_policy": SAME_SOUND_POLICIES,
 }
-_BOOL_FIELDS = ("monitor_enabled", "mic_enabled", "hotkeys_enabled", "start_minimized", "close_to_tray")
+_BOOL_FIELDS = ("monitor_enabled", "mic_enabled", "hotkeys_enabled", "start_minimized", "close_to_tray",
+                "tray_notice_shown")
 _VOLUME_FIELDS = ("monitor_volume", "mic_volume")
 _OPT_STR_FIELDS = ("monitor_device", "mic_source", "window_geometry", "download_dir")
 DOWNLOAD_SUBDIR = "soundboard"
@@ -91,6 +92,7 @@ class Settings:
     hotkey_stop_all: str | None = None   # global hotkey for "Ferma tutto"
     start_minimized: bool = True         # when started at login: only the tray icon, no window
     close_to_tray: bool = True           # closing the window keeps the app (and hotkeys) running
+    tray_notice_shown: bool = False      # the one-time "still running in the tray" notification was shown
 
 
 def config_dir() -> Path:

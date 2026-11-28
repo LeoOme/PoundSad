@@ -2,6 +2,8 @@
 # Adds Soundboard to the KDE application menu (user-local, no root needed) and registers it
 # as the handler for soundpad:// links ("Aggiungi a Soundpad" on sites like uwupad.me).
 # To undo the link handler: remove the x-scheme-handler/soundpad line from ~/.config/mimeapps.list.
+# Start at login is NOT enabled here (Impostazioni -> Avvio in the app); if it already is, its
+# autostart entry is rewritten so it points at this folder.
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 apps="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
@@ -29,5 +31,8 @@ xdg-mime default soundboard.desktop x-scheme-handler/soundpad \
 if command -v kbuildsycoca6 >/dev/null 2>&1; then
     kbuildsycoca6 >/dev/null 2>&1 || true   # let KDE see the new handler right away
 fi
+# Start at login: only refresh an existing entry (the project folder may have moved).
+(cd "$here" && python3 -m soundboard.autostart --refresh) \
+    || echo "Attenzione: impossibile aggiornare l'avvio automatico" >&2
 echo "Installato: $apps/soundboard.desktop"
 echo "Link soundpad:// -> $(xdg-mime query default x-scheme-handler/soundpad)"

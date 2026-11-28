@@ -530,6 +530,7 @@ class MainWindow(QMainWindow):
             v.filesDropped.connect(self.handle_dropped_paths)
             v.selectionModel().currentChanged.connect(lambda cur, _prev, view=v: self._on_current(view, cur))
         self.detail.message.connect(self.show_message)
+        self.detail.editAudioRequested.connect(self.open_editor)
         engine.playing_changed.connect(self._on_playing_changed)
         engine.error.connect(self._on_engine_error)
         router.error.connect(lambda msg: self.show_message(msg, "error"))
@@ -577,6 +578,12 @@ class MainWindow(QMainWindow):
                 window_geometry=bytes(self.saveGeometry().toBase64()).decode("ascii"))
         except Exception:
             pass
+        # Set by the tray (soundboard/tray.py): returns True to keep running in the tray.
+        hook = getattr(self, "close_hook", None)
+        if hook is not None and hook():
+            e.ignore()
+            self.hide()
+            return
         super().closeEvent(e)
 
     def resizeEvent(self, e):
@@ -891,6 +898,8 @@ class MainWindow(QMainWindow):
         menu.addSeparator()
         a = menu.addAction(symbol_icon("edit", theme.TEXT_DIM), "Modifica…")
         a.triggered.connect(lambda: self.edit_sound(sound_id))
+        a = menu.addAction(symbol_icon("scissors", theme.TEXT_DIM), "Modifica audio…")
+        a.triggered.connect(lambda: self.open_editor(sound_id))
         a = menu.addAction(symbol_icon("image", theme.TEXT_DIM), "Cambia icona…")
         a.triggered.connect(lambda: self.change_icon(sound_id))
         a = menu.addAction(symbol_icon("close", theme.TEXT_DIM), "Rimuovi icona")
@@ -905,6 +914,13 @@ class MainWindow(QMainWindow):
         if self.library.get(sound_id) is None:
             return
         EditSoundDialog(self.library, self.engine, sound_id, self).exec()
+
+    def open_editor(self, sound_id: str) -> None:
+        """Audio editor (trim, fades, gain, normalize) for one sound; modal."""
+        if self.library.get(sound_id) is None:
+            return
+        from .editor import AudioEditorDialog
+        AudioEditorDialog(self.library, self.engine, sound_id, self).exec()
 
     def change_icon(self, sound_id: str) -> None:
         path = choose_image(self)

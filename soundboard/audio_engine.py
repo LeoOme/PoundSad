@@ -32,6 +32,40 @@ same perceptual curve PulseAudio/PipeWire and the Plasma volume applet use for t
 (0.8 -> -5.8 dB, 0.5 -> -18 dB). Since the cubic map is multiplicative, this equals
 cubic(sound.volume) * cubic(output_volume).
 
+Non-destructive edits (``Sound`` trim / normalize / gain / fades; the file is never modified)
+are applied at decode time, so the cached PCM, ``duration_ms`` and both outputs reflect them.
+Sounds without edits keep the fast ``QAudioDecoder`` path. Edited sounds are decoded by ffmpeg
+(``_EditedDecodeJob``) with the chain, in this order:
+``[-ss coarse] atrim,asetpts → aresample=48000,aformat=s16:stereo → volume=<normalize·gain>
+→ [alimiter] → afade in → afade out``. Trimming uses ``atrim`` (sample exact; plain input
+``-ss`` was ~5 ms off on AAC); for late trim starts a coarse input ``-ss`` lands
+``SEEK_MARGIN_S`` earlier and ``atrim`` cuts relative to it. Fades are linear and clamped to
+half the trimmed length each; the fade-out start needs that length.
+
+ffmpeg needs ~150 ms just to start here, so ONE process is used when possible: no normalize
+and the trimmed length known in advance (``trim_end_ms`` set, or the file length remembered
+from an earlier decode of that file). Otherwise two: (1) trim + ``astats`` → the exact sample
+peak (computed in C: a pure-Python scan costs ~20 ns/sample) and length, then (2) the trimmed
+PCM is piped back through ``volume/alimiter/afade``. A single pass that assumed a wrong length
+(file replaced, ...) is detected and redone in two passes. 30 s mp3: ~180 ms / ~350 ms.
+
+Clipping: ffmpeg's ``volume`` would hard-clip, so boosts get an ``alimiter`` (lookahead 5 ms,
+release 50 ms, auto-level off, latency compensated: length and timing unchanged) with its
+ceiling at ``LIMITER_CEILING_DB`` (-0.5 dBFS). It is bit-transparent below the ceiling
+(measured: identical samples), so it only acts on peaks that would exceed -0.5 dBFS; with a
+known peak (two-pass mode) it is added only when that will happen. Normalize sets the trimmed
+part's peak to ``NORMALIZE_PEAK_DB`` before ``gain_db``.
+
+Preview (editor): ``preview(path, edits, start_ms)`` decodes with unsaved edits and plays on
+the *monitor device only* (never the mic), even when the monitor is disabled in Settings,
+because the user explicitly asked to hear it. Volume = monitor volume (``sound.volume`` is not
+applied). Not counted in ``playing_ids``, ignores play policies; ``stop_all`` stops it too.
+Rapid calls are throttled (first runs at once, the latest one wins after
+``PREVIEW_THROTTLE_MS``), stale decodes are killed, and decoded PCM is reused when only
+``start_ms`` changes (or when the edits equal a library sound's cached ones). Errors go to
+``preview_failed`` (then ``preview_stopped``), not to ``error``. ``export_edited`` encodes the
+same edited PCM (48 kHz stereo) with ffmpeg, audio only.
+
 Audio backend: Qt 6.12 defaults to its native PipeWire backend, whose streams only carry the
 deprecated ``node.target`` property. On this system EasyEffects ("process all outputs") then
 moves such streams into ``easyeffects_sink`` regardless of the requested device, so the
@@ -53,11 +87,14 @@ os.environ.setdefault("QT_AUDIO_BACKEND", "pulseaudio")
 os.environ.setdefault("QT_FFMPEG_DECODING_HW_DEVICE_TYPES", ",")
 os.environ.setdefault("QT_FFMPEG_ENCODING_HW_DEVICE_TYPES", ",")
 
+import re  # noqa: E402
 import time  # noqa: E402
 import traceback  # noqa: E402
+from array import array  # noqa: E402
 from collections import OrderedDict, deque  # noqa: E402
 
-from .config import SUPPORTED_VIDEO_EXTS  # noqa: E402
+from .config import (EDIT_FIELDS, NORMALIZE_PEAK_DB, SUPPORTED_VIDEO_EXTS,  # noqa: E402
+                     _edit_value)
 from PySide6.QtCore import (QByteArray, QBuffer, QCoreApplication, QEvent, QIODevice,  # noqa: E402
                             QObject, QProcess, QThread, QTimer, QUrl, Signal, Slot)
 from PySide6.QtMultimedia import (QAudioDecoder, QAudioDevice, QAudioFormat,  # noqa: E402
@@ -90,6 +127,138 @@ WATCHDOG_INTERVAL_MS = 1000
 
 KIND_MONITOR = "monitor"
 KIND_MIC = "mic"
+KIND_PREVIEW = "preview"
+
+# Edits
+SEEK_MARGIN_S = 2.0            # coarse input seek lands this much before trim_start
+LIMITER_CEILING_DB = -0.5      # alimiter ceiling, used only when gain would clip
+PREVIEW_THROTTLE_MS = 60       # preview(): leading call runs now, then latest-wins every 60 ms
+PREVIEW_POSITION_MS = 33       # preview_position rate (~30 Hz)
+PREVIEW_PCM_KEEP_MS = 60_000   # the last preview PCM is released after this long unused
+EXPORT_TIMEOUT_MS = 300_000
+
+# Export: extension -> (codec args, muxer). The muxer is explicit because ffmpeg writes to
+# "<dest>.part" and cannot guess the format from that name.
+EXPORT_FORMATS = {
+    ".mp3": (["-c:a", "libmp3lame", "-q:a", "2"], "mp3"),
+    ".ogg": (["-c:a", "libvorbis", "-q:a", "5"], "ogg"),
+    ".opus": (["-c:a", "libopus", "-b:a", "128k"], "opus"),
+    ".wav": (["-c:a", "pcm_s16le"], "wav"),
+    ".flac": (["-c:a", "flac"], "flac"),
+    ".m4a": (["-c:a", "aac", "-b:a", "192k"], "ipod"),
+}
+
+_EDIT_DEFAULTS = {"trim_start_ms": 0, "trim_end_ms": None, "fade_in_ms": 0, "fade_out_ms": 0,
+                  "gain_db": 0.0, "normalize": False}
+
+
+def normalize_edits(edits) -> dict:
+    """Validated copy of an edits dict (EDIT_FIELDS; missing keys = no edit). Raises ValueError
+    (Italian) for bad values, like ``Library.update_sound`` does."""
+    out = dict(_EDIT_DEFAULTS)
+    if edits:
+        for key, value in dict(edits).items():
+            if key not in _EDIT_DEFAULTS:
+                continue                     # tolerate extra keys
+            out[key] = _edit_value(key, value, _EDIT_DEFAULTS[key])
+    if out["trim_end_ms"] is not None and out["trim_end_ms"] - out["trim_start_ms"] < 50:
+        raise ValueError("La parte da tenere deve durare almeno 50 ms")
+    return out
+
+
+def sound_edits(sound) -> dict:
+    return {k: getattr(sound, k) for k in EDIT_FIELDS}
+
+
+def edit_key(edits: dict) -> tuple | None:
+    """Hashable identity of a (normalized) edits dict; None when it changes nothing."""
+    if all(edits.get(k) == v for k, v in _EDIT_DEFAULTS.items()):
+        return None
+    return tuple(edits.get(k) for k in EDIT_FIELDS)
+
+
+def _source_key(path: str, edits: dict) -> tuple:
+    return (path, edit_key(edits))
+
+
+def _fmt_s(seconds: float) -> str:
+    return f"{max(0.0, seconds):.6f}"
+
+
+def _ms_frames(ms: int) -> int:
+    return int(round(ms * SAMPLE_RATE / 1000))
+
+
+def _decode_args(path: str, edits: dict, post: list[str] | None = None,
+                 stats: bool = True) -> list[str]:
+    """ffmpeg args: trimmed 48 kHz stereo s16 PCM on stdout, then the ``post`` filters; with
+    ``stats`` the astats sample peak is logged on stderr (two-pass mode)."""
+    start = edits["trim_start_ms"] / 1000.0
+    end = edits["trim_end_ms"] / 1000.0 if edits["trim_end_ms"] is not None else None
+    args = ["-nostdin", "-hide_banner", "-nostats", "-v", "info" if stats else "error"]
+    pre = 0.0
+    if start > SEEK_MARGIN_S + 1.0:
+        pre = start - SEEK_MARGIN_S
+        args += ["-ss", _fmt_s(pre)]
+    args += ["-i", path, "-vn", "-sn", "-dn"]
+    filters = []
+    trim = []
+    if start - pre > 0:
+        trim.append(f"start={_fmt_s(start - pre)}")
+    if end is not None:
+        trim.append(f"end={_fmt_s(end - pre)}")
+    if trim:
+        filters += ["atrim=" + ":".join(trim), "asetpts=PTS-STARTPTS"]
+    filters += [f"aresample={SAMPLE_RATE}", "aformat=sample_fmts=s16:channel_layouts=stereo"]
+    if stats:
+        filters.append("astats=measure_perchannel=none:measure_overall=Min_level+Max_level")
+    filters += post or []
+    return args + ["-af", ",".join(filters), "-f", "s16le", "-ar", str(SAMPLE_RATE),
+                   "-ac", str(CHANNELS), "-"]
+
+
+def _expected_frames(edits: dict, source_frames: int | None) -> int | None:
+    """Length of the trimmed clip in 48 kHz frames, if it can be known before decoding."""
+    start = _ms_frames(edits["trim_start_ms"])
+    end = _ms_frames(edits["trim_end_ms"]) if edits["trim_end_ms"] is not None else None
+    if source_frames is not None:
+        end = source_frames if end is None else min(end, source_frames)
+    return None if end is None else max(0, end - start)
+
+
+def _post_filters(edits: dict, frames: int | None, peak: float | None) -> tuple[list[str], dict]:
+    """Filters applied after the trim (empty = nothing to do) and what they do.
+
+    ``frames``: trimmed length (None = unknown: only allowed without fade-out; the fade-in is
+    then checked against the real length afterwards). ``peak``: trimmed sample peak, 0..1 of
+    full scale (None = unknown: only allowed without normalize)."""
+    info = {"gain": 1.0, "limiter": False, "fade_in_s": 0.0, "fade_out_s": 0.0}
+    gain = 1.0
+    if edits["normalize"] and peak:
+        gain = 10 ** (NORMALIZE_PEAK_DB / 20.0) / peak
+    gain *= 10 ** (float(edits["gain_db"]) / 20.0)
+    filters = []
+    ceiling = 10 ** (LIMITER_CEILING_DB / 20.0)
+    if abs(gain - 1.0) > 1e-6:
+        filters.append(f"volume={gain:.6f}:precision=float")
+        info["gain"] = gain
+        # The limiter is bit-transparent below its ceiling (measured), so with an unknown peak
+        # it is simply added whenever the sound is boosted; with a known peak only if needed.
+        if gain > 1.0 and (peak is None or peak * gain > ceiling):
+            filters.append(f"alimiter=limit={ceiling:.6f}:attack=5:release=50:level=0:latency=1")
+            info["limiter"] = True
+    half = frames / SAMPLE_RATE / 2 if frames is not None else None
+    fi = edits["fade_in_ms"] / 1000.0
+    fo = edits["fade_out_ms"] / 1000.0
+    if half is not None:
+        fi, fo = min(fi, half), min(fo, half)
+    if fi > 0:
+        filters.append(f"afade=t=in:st=0:d={_fmt_s(fi)}")
+        info["fade_in_s"] = fi
+    if fo > 0 and frames is not None:
+        filters.append(f"afade=t=out:st={_fmt_s(frames / SAMPLE_RATE - fo)}:d={_fmt_s(fo)}")
+        info["fade_out_s"] = fo
+    return filters, info
 
 
 def pcm_format() -> QAudioFormat:
@@ -290,11 +459,452 @@ class _DecodeJob(QObject):
         self.done.emit(self)
 
 
-class _CacheEntry:
-    __slots__ = ("path", "data", "size")
+class _FFmpegRun(QObject):
+    """One ffmpeg process: optional stdin bytes, stdout collected (or not), stderr tail kept.
+    Emits ``finished(self)`` exactly once (unless cancelled)."""
 
-    def __init__(self, path: str, data: QByteArray):
+    finished = Signal(object)
+    STDERR_TAIL = 256 * 1024
+
+    def __init__(self, args: list[str], stdin: QByteArray | None = None, collect: bool = True,
+                 max_bytes: int = MAX_SOUND_BYTES, parent=None):
+        super().__init__(parent)
+        self.args = args
+        self.out = QByteArray()
+        self.err = bytearray()
+        self.ok = False
+        self.failed_to_start = False
+        self.too_long = False
+        self._stdin = stdin
+        self._collect = collect
+        self._max = max_bytes
+        self._proc: QProcess | None = None
+        self._done = False
+
+    def start(self) -> None:
+        proc = QProcess(self)
+        self._proc = proc
+        proc.setProcessChannelMode(QProcess.ProcessChannelMode.SeparateChannels)
+        proc.readyReadStandardOutput.connect(self._on_out)
+        proc.readyReadStandardError.connect(self._on_err)
+        proc.finished.connect(lambda *_: self._on_finished())
+        proc.errorOccurred.connect(lambda *_: self._on_error())
+        if self._stdin is not None:
+            proc.started.connect(self._feed)
+        proc.start("ffmpeg", self.args)
+
+    def _feed(self) -> None:
+        proc = self._proc
+        if proc is None or self._done:
+            return
+        proc.write(self._stdin)
+        self._stdin = None
+        proc.closeWriteChannel()        # after the buffered data has been written
+
+    def cancel(self) -> None:
+        self._done = True
+        proc, self._proc = self._proc, None
+        if proc is None:
+            return
+        try:
+            proc.blockSignals(True)
+            if proc.state() != QProcess.ProcessState.NotRunning:
+                proc.kill()
+                proc.waitForFinished(500)
+        except RuntimeError:
+            pass
+        proc.deleteLater()
+
+    def stderr_text(self) -> str:
+        return self.err.decode("utf-8", "replace")
+
+    def last_error_line(self) -> str:
+        lines = [ln.strip() for ln in self.stderr_text().splitlines() if ln.strip()]
+        return lines[-1] if lines else ""
+
+    def _on_out(self) -> None:
+        if self._proc is None or self._done:
+            return
+        chunk = self._proc.readAllStandardOutput()
+        if not self._collect:
+            return
+        self.out.append(chunk)
+        if self.out.size() > self._max:
+            self.too_long = True
+            self._finish(False)
+
+    def _on_err(self) -> None:
+        if self._proc is None or self._done:
+            return
+        self.err += bytes(self._proc.readAllStandardError().data())
+        if len(self.err) > self.STDERR_TAIL:
+            del self.err[:len(self.err) - self.STDERR_TAIL]
+
+    def _on_finished(self) -> None:
+        proc = self._proc
+        if proc is None or self._done:
+            return
+        self._on_out()
+        self._on_err()
+        if self._done:
+            return
+        self._finish(proc.exitStatus() == QProcess.ExitStatus.NormalExit and proc.exitCode() == 0)
+
+    def _on_error(self) -> None:
+        if self._proc is None or self._done:
+            return
+        if self._proc.error() == QProcess.ProcessError.FailedToStart:
+            self.failed_to_start = True
+            self._finish(False)
+        # other errors (write to a process that exited, crash) are followed by finished()
+
+    def _finish(self, ok: bool) -> None:
+        if self._done:
+            return
+        self.ok = ok
+        self.cancel()                   # sets _done, kills if still running
+        self.finished.emit(self)
+
+
+_ASTATS_MIN = re.compile(r"Min level:\s*(-?[0-9.]+)")
+_ASTATS_MAX = re.compile(r"Max level:\s*(-?[0-9.]+)")
+
+
+def _astats_peak(stderr: str) -> float | None:
+    """Sample peak (0..1 of s16 full scale) from astats' Overall Min/Max level, or None."""
+    mins, maxs = _ASTATS_MIN.findall(stderr), _ASTATS_MAX.findall(stderr)
+    if not mins or not maxs:
+        return None
+    try:
+        return max(abs(float(mins[-1])), abs(float(maxs[-1]))) / 32768.0
+    except ValueError:
+        return None
+
+
+def _pcm_peak(data: QByteArray) -> float:
+    """Fallback only (astats output missing): Python scan, ~20 ns per sample."""
+    a = array("h")
+    a.frombytes(bytes(data.data()))
+    if not a:
+        return 0.0
+    return max(abs(min(a)), abs(max(a))) / 32768.0
+
+
+def _same_file(a: str, b: str) -> bool:
+    if os.path.realpath(a) == os.path.realpath(b):
+        return True
+    try:
+        return os.path.exists(b) and os.path.samefile(a, b)
+    except OSError:
+        return False
+
+
+def _undecodable_message(path: str) -> str:
+    name = os.path.basename(path)
+    if os.path.splitext(name)[1].lower() in SUPPORTED_VIDEO_EXTS:
+        return f"Il video non contiene una traccia audio leggibile: {name}"
+    return f"Impossibile decodificare il file audio: {name}"
+
+
+class _EditedDecodeJob(QObject):
+    """Decodes ``path`` with ``edits`` applied to 48 kHz stereo s16le. Same interface as
+    ``_DecodeJob``; emits ``done`` exactly once.
+
+    ffmpeg costs ~150 ms just to start on this system (384 shared libraries), so one process
+    is used whenever possible: without normalize, and when the trimmed length is known in
+    advance (``trim_end_ms`` set, or ``source_frames`` = the file's length at 48 kHz, which
+    the engine remembers from earlier decodes). The fade-out position needs that length.
+    Otherwise (normalize: needs the peak; fade-out with unknown length) two passes run: the
+    trim + astats peak, then the trimmed PCM piped through the gain/limiter/fade filters. If a
+    single pass turns out to have assumed a wrong length, the job redoes it in two passes."""
+
+    done = Signal(object)   # self
+
+    def __init__(self, sound_id: str, path: str, edits: dict, parent=None,
+                 source_frames: int | None = None):
+        super().__init__(parent)
+        self.sound_id = sound_id
         self.path = path
+        self.edits = edits
+        self.key = _source_key(path, edits)
+        self.data: QByteArray | None = None
+        self.error_message: str | None = None
+        self.method = "ffmpeg-edit"
+        self.passes: list[str] = []        # "single" / "trim" / "post" (diagnostics)
+        self.peak: float | None = None
+        self.info: dict = {}
+        self.timings: dict = {}
+        self.source_frames: int | None = None   # learned file length (48 kHz frames), if any
+        self._hint = source_frames
+        self._expected: int | None = None
+        self._run: _FFmpegRun | None = None
+        self._finished = False
+        self._t0 = 0.0
+        self._timeout = QTimer(self)
+        self._timeout.setSingleShot(True)
+        self._timeout.timeout.connect(self._on_timeout)
+
+    def start(self) -> None:
+        self._t0 = time.perf_counter()
+        self._timeout.start(DECODE_TIMEOUT_MS)
+        if not os.path.isfile(self.path):
+            self._finish(None, f"File audio non trovato: {self.path}")
+            return
+        self._expected = _expected_frames(self.edits, self._hint)
+        if not self.edits["normalize"] and (self._expected is not None
+                                            or self.edits["fade_out_ms"] == 0):
+            post, self.info = _post_filters(self.edits, self._expected, None)
+            self.passes.append("single")
+            self._launch(_decode_args(self.path, self.edits, post, stats=False), None,
+                         self._on_single)
+        else:
+            self._start_two_pass()
+
+    def _start_two_pass(self) -> None:
+        self.passes.append("trim")
+        self._launch(_decode_args(self.path, self.edits), None, self._on_pass1)
+
+    def cancel(self) -> None:
+        self._finished = True
+        self._timeout.stop()
+        self._teardown()
+
+    def _launch(self, args, stdin, slot) -> None:
+        self._teardown()
+        run = _FFmpegRun(args, stdin=stdin, parent=self)
+        self._run = run
+        run.finished.connect(slot)
+        run.start()
+
+    def _common_failure(self, run: _FFmpegRun) -> bool:
+        if run.failed_to_start:
+            self._finish(None, "Impossibile decodificare il file audio "
+                               f"{os.path.basename(self.path)} (ffmpeg non disponibile)")
+            return True
+        if run.too_long:
+            self._finish(None, "Il suono è troppo lungo (massimo 15 minuti)")
+            return True
+        return False
+
+    def _decoded_pcm(self, run: _FFmpegRun) -> QByteArray | None:
+        """Frame-aligned output of a trim decode, or None after reporting the error."""
+        if self._common_failure(run):
+            return None
+        data = run.out
+        extra = data.size() % BYTES_PER_FRAME
+        if extra:
+            data.chop(extra)
+        if not run.ok or data.size() < BYTES_PER_FRAME:
+            if run.ok and self.edits["trim_start_ms"] > 0:
+                self._finish(None, "La parte selezionata è oltre la fine del file")
+            else:
+                self._finish(None, _undecodable_message(self.path))
+            return None
+        frames = data.size() // BYTES_PER_FRAME
+        end = self.edits["trim_end_ms"]
+        if end is None or frames < _ms_frames(end - self.edits["trim_start_ms"]) - 96:
+            # the clip runs to the end of the file: now its length is known
+            self.source_frames = frames + _ms_frames(self.edits["trim_start_ms"])
+        return data
+
+    def _on_single(self, run: _FFmpegRun) -> None:
+        if run is not self._run or self._finished:
+            return
+        try:
+            self.timings["pass1_ms"] = (time.perf_counter() - self._t0) * 1000.0
+            data = self._decoded_pcm(run)
+            if data is None:
+                return
+            frames = data.size() // BYTES_PER_FRAME
+            fi = self.edits["fade_in_ms"] / 1000.0
+            wrong_length = self._expected is not None and abs(frames - self._expected) > 96
+            fade_too_long = self._expected is None and fi > frames / SAMPLE_RATE / 2
+            if (wrong_length and (self.edits["fade_out_ms"] or fi)) or fade_too_long:
+                self._hint = None
+                self._start_two_pass()      # the fades assumed a wrong length: redo exactly
+                return
+            self._finish(data, None)
+        except Exception as exc:
+            traceback.print_exc()
+            self._finish(None, f"Errore di decodifica: {exc}")
+
+    def _on_pass1(self, run: _FFmpegRun) -> None:
+        if run is not self._run or self._finished:
+            return
+        try:
+            self.timings["pass1_ms"] = (time.perf_counter() - self._t0) * 1000.0
+            data = self._decoded_pcm(run)
+            if data is None:
+                return
+            peak = _astats_peak(run.stderr_text())
+            if peak is None:
+                peak = _pcm_peak(data)
+            self.peak = peak
+            filters, self.info = _post_filters(self.edits, data.size() // BYTES_PER_FRAME, peak)
+            if not filters:
+                self._finish(data, None)
+                return
+            self.passes.append("post")
+            self._launch(["-nostdin", "-v", "error", "-f", "s16le", "-ar", str(SAMPLE_RATE),
+                          "-ac", str(CHANNELS), "-i", "pipe:0", "-af", ",".join(filters),
+                          "-f", "s16le", "-ar", str(SAMPLE_RATE), "-ac", str(CHANNELS), "pipe:1"],
+                         data, self._on_pass2)
+        except Exception as exc:
+            traceback.print_exc()
+            self._finish(None, f"Errore di decodifica: {exc}")
+
+    def _on_pass2(self, run: _FFmpegRun) -> None:
+        if run is not self._run or self._finished:
+            return
+        self.timings["total_ms"] = (time.perf_counter() - self._t0) * 1000.0
+        if self._common_failure(run):
+            return
+        data = run.out
+        if not run.ok or data.size() < BYTES_PER_FRAME:
+            err = run.last_error_line()
+            self._finish(None, "Impossibile applicare le modifiche audio"
+                               + (f": {err}" if err else ""))
+            return
+        self._finish(data, None)
+
+    def _on_timeout(self) -> None:
+        if not self._finished:
+            self._finish(None, f"Decodifica troppo lenta, annullata: {os.path.basename(self.path)}")
+
+    def _teardown(self) -> None:
+        run, self._run = self._run, None
+        if run is not None:
+            run.cancel()
+            run.deleteLater()
+
+    def _finish(self, data: QByteArray | None, error: str | None) -> None:
+        if self._finished:
+            return
+        self._finished = True
+        self._timeout.stop()
+        self.timings.setdefault("total_ms", (time.perf_counter() - self._t0) * 1000.0)
+        if data is not None:
+            extra = data.size() % BYTES_PER_FRAME
+            if extra:
+                data.chop(extra)
+        self.data = data
+        self.error_message = error
+        self._teardown()
+        self.done.emit(self)
+
+
+class _ExportJob(QObject):
+    """Edited PCM (given, or decoded with ``_EditedDecodeJob``) -> ffmpeg encoder -> ``part``
+    -> ``os.replace(part, dest)``. Emits ``done(self)`` once; ``error`` is "" on success."""
+
+    done = Signal(object)
+
+    def __init__(self, path: str, edits: dict, dest: str, part: str, pcm: QByteArray | None,
+                 parent=None, source_frames: int | None = None):
+        super().__init__(parent)
+        self.source_frames = source_frames
+        self.path = path
+        self.edits = edits
+        self.dest = dest
+        self.part = part
+        self.error = ""
+        self._pcm = pcm
+        self._decode: _EditedDecodeJob | None = None
+        self._run: _FFmpegRun | None = None
+        self._finished = False
+        self._timeout = QTimer(self)
+        self._timeout.setSingleShot(True)
+        self._timeout.timeout.connect(lambda: self._finish("Esportazione troppo lenta, annullata"))
+
+    def start(self) -> None:
+        self._timeout.start(EXPORT_TIMEOUT_MS)
+        if self._pcm is not None:
+            self._encode(self._pcm)
+            return
+        job = _EditedDecodeJob("", self.path, self.edits, self, source_frames=self.source_frames)
+        self._decode = job
+        job.done.connect(self._on_decoded)
+        job.start()
+
+    def cancel(self) -> None:
+        if not self._finished:
+            self._finished = True
+            self._teardown()
+            self._remove_part()
+
+    def _on_decoded(self, job: _EditedDecodeJob) -> None:
+        if job is not self._decode or self._finished:
+            return
+        self._decode = None
+        job.deleteLater()
+        if job.data is None:
+            self._finish(job.error_message or "Impossibile decodificare il file audio")
+            return
+        self._encode(job.data)
+
+    def _encode(self, pcm: QByteArray) -> None:
+        self._pcm = None
+        codec, muxer = EXPORT_FORMATS[os.path.splitext(self.dest)[1].lower()]
+        args = ["-nostdin", "-v", "error", "-f", "s16le", "-ar", str(SAMPLE_RATE),
+                "-ac", str(CHANNELS), "-i", "pipe:0", *codec, "-f", muxer, "-n", self.part]
+        run = _FFmpegRun(args, stdin=pcm, collect=False, parent=self)
+        self._run = run
+        run.finished.connect(self._on_encoded)
+        run.start()
+
+    def _on_encoded(self, run: _FFmpegRun) -> None:
+        if run is not self._run or self._finished:
+            return
+        self._run = None
+        run.deleteLater()
+        if run.failed_to_start:
+            self._finish("ffmpeg non disponibile")
+            return
+        if not run.ok or not os.path.isfile(self.part) or os.path.getsize(self.part) == 0:
+            err = run.last_error_line()
+            self._finish("Esportazione non riuscita" + (f": {err}" if err else ""))
+            return
+        try:
+            os.replace(self.part, self.dest)
+        except OSError as exc:
+            self._finish(f"Impossibile salvare il file esportato: {exc.strerror or exc}")
+            return
+        self._finish("")
+
+    def _teardown(self) -> None:
+        self._timeout.stop()
+        if self._decode is not None:
+            job, self._decode = self._decode, None
+            job.cancel()
+            job.deleteLater()
+        if self._run is not None:
+            run, self._run = self._run, None
+            run.cancel()
+            run.deleteLater()
+
+    def _remove_part(self) -> None:
+        try:
+            if os.path.exists(self.part):
+                os.remove(self.part)
+        except OSError:
+            pass
+
+    def _finish(self, error: str) -> None:
+        if self._finished:
+            return
+        self._finished = True
+        self._teardown()
+        if error:
+            self._remove_part()
+        self.error = error
+        self.done.emit(self)
+
+
+class _CacheEntry:
+    __slots__ = ("key", "data", "size")
+
+    def __init__(self, key: tuple, data: QByteArray):
+        self.key = key              # (path, edit_key) the PCM was decoded from
         self.data = data
         self.size = data.size()
 
@@ -391,6 +1001,7 @@ class _PlaybackWorker(QObject):
 
     sink_ended = Signal(int, str)          # voice id, output kind
     sink_error = Signal(int, str)          # voice id, Italian message
+    sink_active = Signal(int, str, float)  # preview sinks only: voice id, kind, monotonic time
 
     def __init__(self, cancelled: set):
         super().__init__()
@@ -440,6 +1051,9 @@ class _PlaybackWorker(QObject):
             io = QBuffer(self)
             io.setData(data)                # implicit sharing: no copy
         io.open(QIODevice.OpenModeFlag.ReadOnly)
+        offset = int(spec.get("offset") or 0)
+        if offset and not looping:
+            io.seek(min(offset, data.size()))
         self.live_devices += 1
         io.destroyed.connect(self._on_device_destroyed)
         sink = QAudioSink(device, self._format, self)
@@ -448,7 +1062,7 @@ class _PlaybackWorker(QObject):
         sink.destroyed.connect(self._on_sink_destroyed)
         sink.setBufferSize(self._buffer_bytes)
         sink.setVolume(spec["gain"])
-        entry = _SinkEntry(vid, kind, sink, io, data.size() / BYTES_PER_SEC,
+        entry = _SinkEntry(vid, kind, sink, io, max(0, data.size() - offset) / BYTES_PER_SEC,
                            spec.get("t_request"), looping)
         self._entries[(vid, kind)] = entry
         # Zero-argument callback on purpose: PySide6 6.12 cannot convert the QAudio::State
@@ -526,7 +1140,11 @@ class _PlaybackWorker(QObject):
                 return
             state = entry.sink.state()
             if state == QtAudio.State.ActiveState:
-                if entry.t_request is not None:
+                if entry.kind == KIND_PREVIEW:
+                    if entry.t_request is not None:
+                        entry.t_request = None
+                        self.sink_active.emit(entry.vid, entry.kind, time.monotonic())
+                elif entry.t_request is not None:
                     self.latencies_ms.append((time.perf_counter() - entry.t_request) * 1000.0)
                     if len(self.latencies_ms) > 1000:
                         del self.latencies_ms[:500]
@@ -612,6 +1230,11 @@ class _WorkerLink(QObject):
 class AudioEngine(QObject):
     playing_changed = Signal(str, bool)   # sound_id, any voice of it playing
     error = Signal(str, str)              # sound_id, Italian message
+    # Editor preview (monitor device only, never the mic)
+    preview_position = Signal(int)        # ms in the ORIGINAL file's timeline, ~30 Hz while playing
+    preview_stopped = Signal()            # preview ended (end of clip, stop_preview, error)
+    preview_failed = Signal(str)          # Italian message (followed by preview_stopped)
+    export_finished = Signal(str, str)    # dest_path, error ("" = success)
 
     # commands to the worker thread (queued connections)
     _cmd_stop = Signal(object)
@@ -629,8 +1252,13 @@ class AudioEngine(QObject):
         # cache / decoding
         self._cache: OrderedDict[str, _CacheEntry] = OrderedDict()
         self._cache_bytes = 0
-        self._durations: dict[str, tuple[str, int]] = {}
-        self._failed: dict[str, str] = {}            # sound_id -> path that failed (prefetch)
+        self._durations: dict[str, tuple[tuple, int]] = {}   # sound_id -> (source key, ms)
+        self._failed: dict[str, tuple] = {}          # sound_id -> source key that failed (prefetch)
+        self._decode_methods: dict[str, str] = {}    # sound_id -> how it was last decoded (tests)
+        self._decode_passes: dict[str, list] = {}    # sound_id -> ffmpeg passes used (tests)
+        # path -> ((mtime_ns, size), length in 48 kHz frames): lets edited decodes run in one
+        # ffmpeg pass (the fade-out position needs the clip length up front)
+        self._source_frames: dict[str, tuple[tuple, int]] = {}
         self._queue: deque[str] = deque()
         self._urgent: set[str] = set()
         self._jobs: dict[str, _DecodeJob] = {}
@@ -642,7 +1270,7 @@ class AudioEngine(QObject):
         self._cancelled: set[int] = set()   # killed voice ids, shared with the workers
         self._next_vid = 1
         self._reported: set[str] = set()
-        self._known_paths: dict[str, str] = {s.id: s.path for s in library.sounds}
+        self._known_keys: dict[str, tuple] = {s.id: self._key_of(s) for s in library.sounds}
         self._known_loop: dict[str, bool] = {s.id: s.loop for s in library.sounds}
         s = library.settings
         self._last_outputs = (s.monitor_enabled, s.mic_enabled)
@@ -679,6 +1307,34 @@ class AudioEngine(QObject):
             self._workers.append(worker)
             self._links.append(link)
 
+        # preview / export
+        self._pv_request: tuple | None = None      # (path, edits, start_ms), latest wins
+        self._pv_waiting = False                   # a request arrived during the throttle window
+        self._pv_job: _EditedDecodeJob | None = None
+        self._pv_pcm: tuple | None = None          # (source key, QByteArray): last decoded preview
+        self._pv_vid: int | None = None            # playing preview sink
+        self._pv_base_ms = 0                       # original-timeline ms where playback started
+        self._pv_end_ms = 0                        # original-timeline ms of the clip end
+        self._pv_t0: float | None = None           # monotonic time the sink went active
+        self._pv_ending_deadline: float | None = None
+        self._pv_last_pos = -1
+        self._pv_t_request = 0.0
+        self.preview_latencies_ms: list[float] = []   # preview() -> sink active (diagnostics)
+        self._pv_throttle = QTimer(self)
+        self._pv_throttle.setSingleShot(True)
+        self._pv_throttle.setInterval(PREVIEW_THROTTLE_MS)
+        self._pv_throttle.timeout.connect(self._on_pv_throttle)
+        self._pv_release = QTimer(self)
+        self._pv_release.setSingleShot(True)
+        self._pv_release.setInterval(PREVIEW_PCM_KEEP_MS)
+        self._pv_release.timeout.connect(self._on_pv_release)
+        self._pv_timer = QTimer(self)
+        self._pv_timer.setInterval(PREVIEW_POSITION_MS)
+        self._pv_timer.timeout.connect(self._on_pv_tick)
+        self._exports: dict[str, _ExportJob] = {}  # dest -> job
+        for worker in self._workers:
+            worker.sink_active.connect(self._on_sink_active)
+
         library.settings_changed.connect(self._on_settings_changed)
         library.sounds_changed.connect(self._on_sounds_changed)
         app = QCoreApplication.instance()
@@ -707,6 +1363,7 @@ class AudioEngine(QObject):
 
     def stop_all(self) -> None:
         try:
+            self.stop_preview()
             self._pending.clear()
             if self._voices:
                 self._cancel(list(self._voices))
@@ -725,7 +1382,7 @@ class AudioEngine(QObject):
     def duration_ms(self, sound_id: str) -> int | None:
         sound = self._library.get(sound_id)
         known = self._durations.get(sound_id)
-        if sound is None or known is None or known[0] != sound.path:
+        if sound is None or known is None or known[0] != self._key_of(sound):
             return None
         return known[1]
 
@@ -749,11 +1406,121 @@ class AudioEngine(QObject):
         finally:
             self._emit_changes()
 
+    # ================================================================ editor: preview / export
+    def preview(self, path: str, edits: dict, start_ms: int = 0) -> None:
+        """Play ``path`` with the (unsaved) ``edits`` on the monitor device, from ``start_ms`` of
+        the EDITED timeline. Replaces any running preview. Never goes to the mic; plays even
+        when the monitor is disabled; volume = monitor volume. Calls in quick succession
+        (dragging a handle) are throttled: the first runs at once, then only the latest one."""
+        if self._shut_down:
+            return
+        try:
+            if not isinstance(path, str) or not path:
+                raise ValueError("Percorso del file audio non valido")
+            req = (os.path.abspath(os.path.expanduser(path)), normalize_edits(edits),
+                   max(0, int(start_ms or 0)))
+        except (ValueError, TypeError) as exc:
+            self._pv_fail(str(exc))
+            return
+        try:
+            self._pv_kill_sink()             # the new request replaces what is playing
+            self._pv_request = req
+            self._pv_t_request = time.perf_counter()
+            if self._pv_throttle.isActive():
+                self._pv_waiting = True      # latest wins, runs when the burst pauses
+                self._pv_throttle.start()
+            else:
+                self._pv_waiting = False
+                self._pv_throttle.start()
+                self._pv_execute()
+        except Exception as exc:
+            traceback.print_exc()
+            self._pv_fail(f"Errore interno durante l'anteprima: {exc}")
+
+    def stop_preview(self) -> None:
+        active = (self._pv_request is not None or self._pv_vid is not None
+                  or self._pv_job is not None)
+        self._pv_request = None
+        self._pv_waiting = False
+        self._pv_throttle.stop()
+        self._pv_cancel_job()
+        self._pv_kill_sink()
+        if active:
+            self.preview_stopped.emit()
+
+    def is_previewing(self) -> bool:
+        """A preview is decoding or playing."""
+        return self._pv_request is not None
+
+    def export_edited(self, path: str, edits: dict, dest_path: str) -> None:
+        """Encode ``path`` with ``edits`` to ``dest_path`` (format from its extension, audio
+        only). Async: ``export_finished(dest_path, error)`` is always emitted later. Writes
+        ``dest.part`` then renames it over ``dest_path`` (overwrite = the caller already
+        confirmed it); refuses to write over the source file."""
+        reported = dest_path if isinstance(dest_path, str) else str(dest_path)
+
+        def fail(message: str) -> None:
+            QTimer.singleShot(0, self, lambda: self.export_finished.emit(reported, message))
+
+        try:
+            if self._shut_down:
+                fail("Applicazione in chiusura")
+                return
+            ed = normalize_edits(edits)
+            if not isinstance(path, str) or not path or not reported:
+                raise ValueError("Percorso non valido")
+            src = os.path.abspath(os.path.expanduser(path))
+            dest = os.path.abspath(os.path.expanduser(reported))
+            ext = os.path.splitext(dest)[1].lower()
+            if ext not in EXPORT_FORMATS:
+                raise ValueError(f"Formato di esportazione non supportato: {ext or '(nessuna estensione)'}"
+                                 " (usa mp3, ogg, opus, wav, flac o m4a)")
+            if not os.path.isfile(src):
+                raise ValueError(f"File audio non trovato: {src}")
+            if _same_file(src, dest):
+                raise ValueError("Non puoi esportare sopra il file originale: scegli un altro nome")
+            if os.path.isdir(dest):
+                raise ValueError(f"La destinazione è una cartella: {dest}")
+            if not os.path.isdir(os.path.dirname(dest)):
+                raise ValueError(f"La cartella di destinazione non esiste: {os.path.dirname(dest)}")
+            if dest in self._exports:
+                raise ValueError("Un'esportazione verso questo file è già in corso")
+            part = self._part_path(dest)
+        except ValueError as exc:
+            fail(str(exc))
+            return
+        try:
+            pcm = self._pcm_for_key(_source_key(src, ed))
+            job = _ExportJob(src, ed, dest, part, pcm, self,
+                             source_frames=self._known_source_frames(src))
+            job.reported_dest = reported
+            self._exports[dest] = job
+            job.done.connect(self._on_export_done)
+            job.start()
+        except Exception as exc:
+            traceback.print_exc()
+            self._exports.pop(dest, None)
+            fail(f"Errore interno durante l'esportazione: {exc}")
+
     def shutdown(self) -> None:
         if self._shut_down:
             return
         self._shut_down = True
         try:
+            self._pv_throttle.stop()
+            self._pv_timer.stop()
+            self._pv_release.stop()
+            self._pv_request = None
+            if self._pv_job is not None:
+                self._pv_job.cancel()
+                self._pv_job.deleteLater()
+                self._pv_job = None
+            self._pv_vid = None
+            self._pv_pcm = None
+            for job in list(self._exports.values()):
+                job.cancel()            # removes its .part file
+                job.deleteLater()
+            self._exports.clear()
             for job in list(self._jobs.values()):
                 job.cancel()
                 job.deleteLater()
@@ -773,6 +1540,201 @@ class AudioEngine(QObject):
         except Exception:
             traceback.print_exc()
 
+    # ================================================================ preview internals
+    def _preview_gain(self) -> float:
+        return perceptual_gain(self._library.settings.monitor_volume)
+
+    def _pcm_for_key(self, key: tuple) -> QByteArray | None:
+        """Already decoded PCM for (path, edits): last preview, or a library sound's cache."""
+        if self._pv_pcm is not None and self._pv_pcm[0] == key:
+            return self._pv_pcm[1]
+        for entry in self._cache.values():
+            if entry.key == key:
+                return entry.data
+        return None
+
+    def _on_pv_throttle(self) -> None:
+        if self._pv_waiting:
+            self._pv_waiting = False
+            try:
+                self._pv_execute()
+            except Exception as exc:
+                traceback.print_exc()
+                self._pv_fail(f"Errore interno durante l'anteprima: {exc}")
+
+    def _on_pv_release(self) -> None:
+        if self._pv_request is None:
+            self._pv_pcm = None
+
+    def _pv_execute(self) -> None:
+        req = self._pv_request
+        if req is None or self._shut_down:
+            return
+        self._pv_release.start()           # keep the preview PCM while the editor is in use
+        path, ed, start = req
+        key = _source_key(path, ed)
+        data = self._pcm_for_key(key)
+        if data is not None:
+            self._pv_cancel_job()
+            self._pv_play(data, ed, start)
+            return
+        if self._pv_job is not None and self._pv_job.key == key:
+            return                           # already decoding this: it plays the latest start
+        self._pv_cancel_job()                # stale decode
+        if not os.path.isfile(path):
+            self._pv_fail(f"File audio non trovato: {path}")
+            return
+        job = _EditedDecodeJob("", path, ed, self, source_frames=self._known_source_frames(path))
+        self._pv_job = job
+        job.done.connect(self._on_pv_decoded)
+        job.start()
+
+    def _pv_cancel_job(self) -> None:
+        job, self._pv_job = self._pv_job, None
+        if job is not None:
+            job.cancel()
+            job.deleteLater()
+
+    def _on_pv_decoded(self, job: _EditedDecodeJob) -> None:
+        job.deleteLater()
+        if job is not self._pv_job:
+            return
+        self._pv_job = None
+        self._learn_source_frames(job)
+        try:
+            if job.data is None:
+                self._pv_fail(job.error_message or "Impossibile decodificare il file audio")
+                return
+            self._pv_pcm = (job.key, job.data)
+            req = self._pv_request
+            if req is None:
+                return
+            if _source_key(req[0], req[1]) != job.key:
+                self._pv_execute()
+                return
+            self._pv_play(job.data, req[1], req[2])
+        except Exception as exc:
+            traceback.print_exc()
+            self._pv_fail(f"Errore interno durante l'anteprima: {exc}")
+
+    def _pv_play(self, data: QByteArray, ed: dict, start_ms: int) -> None:
+        frames = data.size() // BYTES_PER_FRAME
+        trim0 = ed["trim_start_ms"]
+        end_ms = trim0 + frames * 1000 // SAMPLE_RATE
+        start_frame = min(frames, int(round(start_ms * SAMPLE_RATE / 1000)))
+        self._pv_kill_sink()
+        if frames - start_frame < SAMPLE_RATE // 100:      # < 10 ms left: nothing to play
+            self._pv_request = None
+            self._pv_last_pos = -1
+            self._emit_pv_position(end_ms)
+            self.preview_stopped.emit()
+            return
+        device = self._monitor_device()     # even if monitor_enabled is False (explicit request)
+        if device is None:
+            self._pv_fail("Nessun dispositivo di uscita audio disponibile")
+            return
+        vid = self._next_vid
+        self._next_vid += 1
+        self._pv_vid = vid
+        self._pv_base_ms = trim0 + start_frame * 1000 // SAMPLE_RATE
+        self._pv_end_ms = end_ms
+        self._pv_t0 = None
+        self._pv_ending_deadline = None
+        self._pv_last_pos = -1
+        link = self._links[self._rr % len(self._links)]
+        self._rr += 1
+        link.start.emit(vid, KIND_PREVIEW, {"data": data, "device": device,
+                                            "gain": self._preview_gain(), "loop": False,
+                                            "offset": start_frame * BYTES_PER_FRAME,
+                                            "t_request": time.perf_counter()})
+        self._emit_pv_position(self._pv_base_ms)
+        self._pv_timer.start()
+
+    def _pv_kill_sink(self) -> None:
+        """Stop the playing preview sink without reporting (replace / stop)."""
+        vid, self._pv_vid = self._pv_vid, None
+        self._pv_timer.stop()
+        self._pv_t0 = None
+        self._pv_ending_deadline = None
+        if vid is not None:
+            self._cancel([vid])
+            self._cmd_stop.emit([vid])
+
+    def _on_sink_active(self, vid: int, kind: str, t: float) -> None:
+        if vid != self._pv_vid or self._pv_t0 is not None:
+            return
+        self._pv_t0 = t
+        self.preview_latencies_ms.append((time.perf_counter() - self._pv_t_request) * 1000.0)
+        del self.preview_latencies_ms[:-100]
+
+    def _pv_position_now(self, now: float) -> int:
+        if self._pv_t0 is None:
+            return self._pv_base_ms
+        return min(self._pv_end_ms, self._pv_base_ms + int((now - self._pv_t0) * 1000.0))
+
+    def _emit_pv_position(self, pos: int) -> None:
+        pos = max(int(pos), self._pv_last_pos)    # never goes backwards within one playback
+        self._pv_last_pos = pos
+        self.preview_position.emit(pos)
+
+    def _on_pv_tick(self) -> None:
+        try:
+            if self._pv_vid is None and self._pv_ending_deadline is None:
+                self._pv_timer.stop()
+                return
+            now = time.monotonic()
+            pos = self._pv_position_now(now)
+            self._emit_pv_position(pos)
+            if self._pv_ending_deadline is not None and (pos >= self._pv_end_ms
+                                                         or now >= self._pv_ending_deadline):
+                self._pv_finish_natural()
+        except Exception:
+            traceback.print_exc()
+
+    def _pv_natural_end(self) -> None:
+        """The sink consumed all data; the audible end follows by the output latency, so the
+        playhead keeps moving until the clip end (bounded) before preview_stopped."""
+        self._pv_vid = None
+        if self._pv_t0 is None:
+            self._pv_finish_natural()
+            return
+        self._pv_ending_deadline = time.monotonic() + (DRAIN_MS + 200) / 1000.0
+        if not self._pv_timer.isActive():
+            self._pv_timer.start()
+
+    def _pv_finish_natural(self) -> None:
+        self._pv_timer.stop()
+        self._pv_ending_deadline = None
+        self._pv_t0 = None
+        self._emit_pv_position(self._pv_end_ms)
+        self._pv_request = None
+        self.preview_stopped.emit()
+
+    def _pv_fail(self, message: str) -> None:
+        self._pv_request = None
+        self._pv_waiting = False
+        self._pv_throttle.stop()
+        self._pv_cancel_job()
+        self._pv_kill_sink()
+        self.preview_failed.emit(message)      # the editor shows it (not engine.error: no toast)
+        self.preview_stopped.emit()
+
+    # ================================================================ export internals
+    def _part_path(self, dest: str) -> str:
+        taken = {job.part for job in self._exports.values()}
+        cand = dest + ".part"
+        n = 1
+        while os.path.lexists(cand) or cand in taken:
+            cand = f"{dest}.{n}.part"
+            n += 1
+        return cand
+
+    def _on_export_done(self, job: _ExportJob) -> None:
+        job.deleteLater()
+        if self._exports.get(job.dest) is job:
+            del self._exports[job.dest]
+        self.export_finished.emit(getattr(job, "reported_dest", job.dest), job.error)
+
     # ================================================================ triggering
     def _trigger(self, sid: str) -> None:
         sound = self._library.get(sid)
@@ -791,7 +1753,7 @@ class AudioEngine(QObject):
                 self._pending.pop(other, None)
                 self._kill_voices(other)
 
-        entry = self._cache_get(sid, sound.path)
+        entry = self._cache_get(sid, self._key_of(sound))
         if entry is None:
             if not os.path.isfile(sound.path):
                 self._pending.pop(sid, None)
@@ -863,6 +1825,10 @@ class AudioEngine(QObject):
             self.playing_changed.emit(sid, True)
 
     def _on_sink_ended(self, vid: int, kind: str) -> None:
+        if kind == KIND_PREVIEW:
+            if vid == self._pv_vid:
+                self._pv_natural_end()
+            return
         kinds = self._voice_kinds.get(vid)
         if kinds is None:
             return
@@ -873,6 +1839,9 @@ class AudioEngine(QObject):
             self._emit_changes()
 
     def _on_sink_error(self, vid: int, message: str) -> None:
+        if vid == self._pv_vid:
+            self._pv_fail(message)
+            return
         sid = self._voices.get(vid, "")
         self.error.emit(sid, message)
 
@@ -924,10 +1893,12 @@ class AudioEngine(QObject):
         return outputs
 
     def _push_gains(self) -> None:
-        if not self._voices:
+        gains = {}
+        if self._pv_vid is not None:
+            gains[self._pv_vid] = {KIND_PREVIEW: self._preview_gain()}
+        if not self._voices and not gains:
             return
         per_sound = {}
-        gains = {}
         for vid, sid in self._voices.items():
             if sid not in per_sound:
                 sound = self._library.get(sid)
@@ -964,9 +1935,11 @@ class AudioEngine(QObject):
     def _on_sounds_changed(self) -> None:
         try:
             sounds = {s.id: s for s in self._library.sounds}
-            for sid in list(self._known_paths):
+            for sid in list(self._known_keys):
                 sound = sounds.get(sid)
-                if sound is None or sound.path != self._known_paths[sid]:
+                # path or any edit field changed: drop the PCM and re-decode (running voices
+                # keep their own reference to the old audio and finish with it)
+                if sound is None or self._key_of(sound) != self._known_keys[sid]:
                     self._invalidate(sid)
                     if sound is None:
                         self._pending.pop(sid, None)
@@ -976,7 +1949,7 @@ class AudioEngine(QObject):
                     for vid, vsid in self._voices.items():
                         if vsid == sid:
                             self._cmd_loop.emit(vid, False)
-            self._known_paths = {sid: s.path for sid, s in sounds.items()}
+            self._known_keys = {sid: self._key_of(s) for sid, s in sounds.items()}
             self._known_loop = {sid: s.loop for sid, s in sounds.items()}
             self._push_gains()
             self._schedule_prefetch()
@@ -986,11 +1959,42 @@ class AudioEngine(QObject):
             self._emit_changes()
 
     # ================================================================ cache / decoding
-    def _cache_get(self, sid: str, path: str) -> _CacheEntry | None:
+    @staticmethod
+    def _file_sig(path: str) -> tuple | None:
+        try:
+            st = os.stat(path)
+        except OSError:
+            return None
+        return (st.st_mtime_ns, st.st_size)
+
+    def _known_source_frames(self, path: str) -> int | None:
+        known = self._source_frames.get(path)
+        if known is None or known[0] != self._file_sig(path):
+            return None
+        return known[1]
+
+    def _learn_source_frames(self, job) -> None:
+        if job.data is None:
+            return
+        if isinstance(job, _DecodeJob):
+            frames = job.data.size() // BYTES_PER_FRAME
+        else:
+            frames = getattr(job, "source_frames", None)
+        sig = self._file_sig(job.path)
+        if frames and sig is not None:
+            self._source_frames[job.path] = (sig, frames)
+            if len(self._source_frames) > 2000:
+                self._source_frames.pop(next(iter(self._source_frames)))
+
+    @staticmethod
+    def _key_of(sound) -> tuple:
+        return _source_key(sound.path, sound_edits(sound))
+
+    def _cache_get(self, sid: str, key: tuple) -> _CacheEntry | None:
         entry = self._cache.get(sid)
         if entry is None:
             return None
-        if entry.path != path:
+        if entry.key != key:
             self._invalidate(sid)
             return None
         self._cache.move_to_end(sid)
@@ -1024,7 +2028,7 @@ class AudioEngine(QObject):
             return
         for sound in self._library.sounds:
             if (sound.id in self._cache or sound.id in self._jobs or sound.id in self._queue
-                    or self._failed.get(sound.id) == sound.path):
+                    or self._failed.get(sound.id) == self._key_of(sound)):
                 continue
             self._queue.append(sound.id)
         self._pump()
@@ -1051,14 +2055,20 @@ class AudioEngine(QObject):
             sound = self._library.get(sid)
             if sound is None or sid in self._jobs:
                 continue
-            if sid in self._cache and self._cache[sid].path == sound.path:
+            key = self._key_of(sound)
+            if sid in self._cache and self._cache[sid].key == key:
                 continue
             if sid not in self._urgent:
-                if self._failed.get(sid) == sound.path:
+                if self._failed.get(sid) == key:
                     continue
                 if self._cache_bytes >= CACHE_LIMIT_BYTES * PREFETCH_FILL_RATIO:
                     continue   # keep the cache for what is actually played
-            job = _DecodeJob(sid, sound.path, self)
+            if key[1] is None:
+                job = _DecodeJob(sid, sound.path, self)       # fast path, no edits
+            else:
+                job = _EditedDecodeJob(sid, sound.path, sound_edits(sound), self,
+                                       source_frames=self._known_source_frames(sound.path))
+            job.key = key
             self._jobs[sid] = job
             job.done.connect(self._on_decoded)
             job.start()
@@ -1084,18 +2094,21 @@ class AudioEngine(QObject):
         if sound is None:
             self._pending.pop(sid, None)
             return
-        if sound.path != job.path:      # path changed while decoding
+        if self._key_of(sound) != job.key:      # path/edits changed while decoding
             if sid in self._pending:
                 self._request_decode(sid, urgent=True)
             return
+        self._decode_methods[sid] = job.method
+        self._decode_passes[sid] = list(getattr(job, "passes", ["QAudioDecoder"]))
+        self._learn_source_frames(job)
         if job.data is None:
-            self._failed[sid] = job.path
+            self._failed[sid] = job.key
             count = self._pending.pop(sid, 0)
             if urgent or count:
                 self.error.emit(sid, job.error_message or "Impossibile decodificare il file audio")
             return
-        entry = _CacheEntry(job.path, job.data)
-        self._durations[sid] = (job.path, int(entry.size * 1000 // BYTES_PER_SEC))
+        entry = _CacheEntry(job.key, job.data)
+        self._durations[sid] = (job.key, int(entry.size * 1000 // BYTES_PER_SEC))
         self._cache_put(sid, entry)
         count = self._pending.pop(sid, 0)
         if count:
@@ -1116,7 +2129,11 @@ class AudioEngine(QObject):
                 "skipped_starts": sum(w.skipped_starts for w in ws),
                 "underruns": sum(w.underruns for w in ws),
                 "cache_bytes": self._cache_bytes, "cached": len(self._cache),
-                "jobs": len(self._jobs), "pending": dict(self._pending)}
+                "jobs": len(self._jobs), "pending": dict(self._pending),
+                "decode_methods": dict(self._decode_methods),
+                "decode_passes": dict(self._decode_passes),
+                "preview_sinks": sum(1 for w in ws for k in w._entries if k[1] == KIND_PREVIEW),
+                "preview_job": self._pv_job is not None, "exports": len(self._exports)}
 
     def _debug_latencies(self) -> list[float]:
         out = []

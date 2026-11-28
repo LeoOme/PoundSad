@@ -1,0 +1,1640 @@
+"""In-app audio editor: non-destructive trim, fades, gain and normalize, with a live preview.
+
+Nothing is written to the library until "Salva"; the audio file on disk is never modified.
+Times are always in the ORIGINAL file's timeline, except `engine.preview(start_ms)`, which takes
+a position in the EDITED timeline (see CONTRACT.md, step 3).
+"""
+from __future__ import annotations
+
+import math
+import os
+from pathlib import Path
+
+from PySide6.QtCore import QEvent, QPointF, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QKeySequence, QPainter, QPen, QPolygonF, QShortcut
+from PySide6.QtWidgets import (
+    QAbstractButton,
+    QCheckBox,
+    QDialog,
+    QDoubleSpinBox,
+    QFileDialog,
+    QFrame,
+    QGridLayout,
+    QHBoxLayout,
+    QLabel,
+    QMessageBox,
+    QPushButton,
+    QScrollBar,
+    QSizePolicy,
+    QSlider,
+    QStyle,
+    QStyleOptionSlider,
+    QToolButton,
+    QVBoxLayout,
+    QWidget,
+)
+
+from ..config import (
+    EDIT_FIELDS,
+    EDIT_GAIN_RANGE,
+    MAX_FADE_MS,
+    NORMALIZE_PEAK_DB,
+    SUPPORTED_AUDIO_EXTS,
+    SUPPORTED_VIDEO_EXTS,
+)
+from . import theme
+from .icons import draw_symbol, render_sound_icon, symbol_icon, symbol_pixmap
+
+MIN_SELECTION_MS = 50          # same rule as Library.update_sound
+ZOOM_LEVELS = (1, 2, 4, 8, 16, 32)
+PREVIEW_RESTART_MS = 150       # debounce: an edit while previewing restarts the preview
+EXPORT_FORMATS = (             # (extension, filter label)
+    ("mp3", "MP3"),
+    ("ogg", "Ogg Vorbis"),
+    ("opus", "Opus"),
+    ("wav", "WAV"),
+    ("flac", "FLAC"),
+    ("m4a", "M4A (AAC)"),
+)
+LOADING_TEXT = "Caricamento forma d'onda…"
+VIDEO_NOTE = "Video: viene usata solo la traccia audio"
+
+
+def format_time(ms: float, decimals: int = 1) -> str:
+    """m:ss.d (decimals=1), m:ss.cc (2) or m:ss.mmm (3)."""
+    unit = 10 ** decimals
+    q = int(round(max(0.0, float(ms)) / 1000.0 * unit))
+    minutes, rest = divmod(q, 60 * unit)
+    secs, frac = divmod(rest, unit)
+    return f"{minutes}:{secs:02d}.{frac:0{decimals}d}"
+
+
+def is_video(path: str) -> bool:
+    ext = Path(path).suffix.lower()
+    return ext in SUPPORTED_VIDEO_EXTS and ext not in SUPPORTED_AUDIO_EXTS
+
+
+def db_to_linear(db: float) -> float:
+    return 10.0 ** (db / 20.0)
+
+
+# --- Waveform loading -------------------------------------------------------------
+
+_PEAK_CACHE: dict[tuple, tuple[list, int]] = {}   # (path, mtime, size) -> (peaks, duration_ms)
+_PEAK_CACHE_MAX = 16
+
+
+def _cache_key(path: str):
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return (os.path.abspath(path), st.st_mtime_ns, st.st_size)
+
+
+def clear_waveform_cache() -> None:
+    _PEAK_CACHE.clear()
+
+
+def make_waveform_loader(parent=None):
+    """The real soundboard.waveform.WaveformLoader (tests replace this function)."""
+    from ..waveform import WaveformLoader
+    return WaveformLoader(parent)
+
+
+# --- Waveform widget ----------------------------------------------------------------
+
+class WaveformView(QWidget):
+    """Peaks of the original file with trim handles, fade knobs, playhead, ruler and zoom.
+
+    All times are in ms of the original timeline. The view applies the drag constraints itself
+    and reports user edits through signals; the owner pushes the final values back with
+    set_edits()."""
+
+    selectionEdited = Signal(int, int)   # start_ms, end_ms (user dragged a handle)
+    fadesEdited = Signal(int, int)       # fade_in_ms, fade_out_ms (user dragged a fade knob)
+    seekRequested = Signal(int)          # user clicked the waveform at this time
+    viewChanged = Signal()               # zoom level or scroll position changed
+
+    RULER_H = 24
+    PAD_X = 12
+    PAD_BOTTOM = 10
+    BAR_PITCH = 3
+    BAR_W = 2
+    HANDLE_HIT = 7
+    KNOB_HIT = 10
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setMouseTracking(True)
+        self.setMinimumHeight(150)
+        self.setFocusPolicy(Qt.ClickFocus)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+        self._state = "loading"            # loading | error | ready
+        self._message = ""
+        self._amps: list[float] = []
+        self._duration = 0
+        self._start = 0
+        self._end = 0
+        self._fade_in = 0
+        self._fade_out = 0
+        self._gain = 1.0                   # linear (normalize factor * gain)
+        self._playhead: int | None = None
+        self._playing = False
+        self._zoom = 1
+        self._view_start = 0.0
+        self._wheel_acc = 0
+        self._drag: str | None = None      # start | end | fade_in | fade_out | click | pan
+        self._press_x = 0.0
+        self._press_view = 0.0
+        self._hover: str | None = None
+
+    # --- state
+    def state(self) -> str:
+        return self._state
+
+    def set_loading(self) -> None:
+        self._state, self._message = "loading", ""
+        self.update()
+
+    def set_error(self, message: str) -> None:
+        self._state, self._message = "error", message or ""
+        self._drag = None
+        self.unsetCursor()
+        self.update()
+
+    def set_peaks(self, peaks, duration_ms: int) -> None:
+        amps = []
+        for pair in peaks:
+            try:
+                lo, hi = pair
+                amps.append(min(1.0, max(abs(float(lo)), abs(float(hi)))))
+            except (TypeError, ValueError):
+                amps.append(0.0)
+        self._amps = amps
+        self._duration = max(1, int(duration_ms))
+        self._state = "ready"
+        self._zoom, self._view_start = 1, 0.0
+        self.viewChanged.emit()
+        self.update()
+
+    def duration(self) -> int:
+        return self._duration if self._state == "ready" else 0
+
+    def set_edits(self, start: int, end: int, fade_in: int, fade_out: int) -> None:
+        vals = (int(start), int(end), int(fade_in), int(fade_out))
+        if vals != (self._start, self._end, self._fade_in, self._fade_out):
+            self._start, self._end, self._fade_in, self._fade_out = vals
+            self.update()
+
+    def set_gain_linear(self, gain: float) -> None:
+        if abs(gain - self._gain) > 1e-9:
+            self._gain = gain
+            self.update()
+
+    def set_playhead(self, ms: int | None, playing: bool = False) -> None:
+        self._playhead = None if ms is None else int(ms)
+        self._playing = bool(playing)
+        if playing and ms is not None and self._zoom > 1 and self._state == "ready":
+            view_len = self.view_length()
+            if not (self._view_start <= ms <= self._view_start + view_len):
+                self.set_view_start(ms - view_len * 0.1)   # follow the playhead page by page
+        self.update()
+
+    def playhead(self) -> int | None:
+        return self._playhead
+
+    def peak_between(self, start: int, end: int) -> float:
+        """Highest absolute peak in [start, end) of the original file (0..1)."""
+        n = len(self._amps)
+        if not n or self._duration <= 0:
+            return 0.0
+        i0 = max(0, min(n - 1, int(start / self._duration * n)))
+        i1 = max(i0 + 1, min(n, int(math.ceil(end / self._duration * n))))
+        return max(self._amps[i0:i1])
+
+    # --- zoom / scroll
+    def zoom(self) -> int:
+        return self._zoom
+
+    def view_start(self) -> float:
+        return self._view_start
+
+    def view_length(self) -> float:
+        return self._duration / self._zoom if self._duration else 0.0
+
+    def set_view_start(self, ms: float) -> None:
+        ms = max(0.0, min(float(ms), self._duration - self.view_length()))
+        if abs(ms - self._view_start) > 1e-6:
+            self._view_start = ms
+            self.viewChanged.emit()
+            self.update()
+
+    def set_zoom(self, level: int, anchor_ms: float | None = None, anchor_x: float | None = None) -> None:
+        if self._state != "ready":
+            return
+        level = max(ZOOM_LEVELS[0], min(ZOOM_LEVELS[-1], int(level)))
+        if level == self._zoom:
+            return
+        area = self._wave_rect()
+        if anchor_ms is None:
+            anchor_ms = self._view_start + self.view_length() / 2
+            anchor_x = area.center().x()
+        elif anchor_x is None:
+            anchor_x = self.time_to_x(anchor_ms)
+        frac = (anchor_x - area.left()) / max(1.0, area.width())
+        self._zoom = level
+        self._view_start = max(0.0, min(anchor_ms - frac * self.view_length(),
+                                        self._duration - self.view_length()))
+        self.viewChanged.emit()
+        self.update()
+
+    def zoom_in(self, anchor_ms=None, anchor_x=None) -> None:
+        self.set_zoom(self._zoom * 2, anchor_ms, anchor_x)
+
+    def zoom_out(self, anchor_ms=None, anchor_x=None) -> None:
+        self.set_zoom(self._zoom // 2, anchor_ms, anchor_x)
+
+    # --- geometry
+    def _wave_rect(self) -> QRectF:
+        return QRectF(self.PAD_X, self.RULER_H + 6, max(10, self.width() - 2 * self.PAD_X),
+                      max(10, self.height() - self.RULER_H - 6 - self.PAD_BOTTOM))
+
+    def time_to_x(self, ms: float) -> float:
+        area = self._wave_rect()
+        vl = self.view_length() or 1.0
+        return area.left() + (ms - self._view_start) / vl * area.width()
+
+    def x_to_time(self, x: float) -> float:
+        area = self._wave_rect()
+        return self._view_start + (x - area.left()) / max(1.0, area.width()) * self.view_length()
+
+    def handle_pos(self, which: str) -> QPointF:
+        """Widget position of a handle grip (start/end) or a fade knob (fade_in/fade_out)."""
+        area = self._wave_rect()
+        if which == "start":
+            return QPointF(self.time_to_x(self._start), area.center().y())
+        if which == "end":
+            return QPointF(self.time_to_x(self._end), area.center().y())
+        if which == "fade_in":
+            return QPointF(self.time_to_x(self._start + self._fade_in), area.top())
+        return QPointF(self.time_to_x(self._end - self._fade_out), area.top())
+
+    def _hit(self, pos: QPointF) -> str | None:
+        if self._state != "ready":
+            return None
+        area = self._wave_rect()
+        x, y = pos.x(), pos.y()
+        if y < area.top() - 12 or y > area.bottom() + self.PAD_BOTTOM:
+            return None
+        if abs(y - area.top()) <= self.KNOB_HIT:
+            best = None
+            for which in ("fade_in", "fade_out"):
+                d = abs(self.handle_pos(which).x() - x)
+                if d <= self.KNOB_HIT and (best is None or d < best[0]):
+                    best = (d, which)
+            if best:
+                return best[1]
+        xs, xe = self.time_to_x(self._start), self.time_to_x(self._end)
+        ds, de = abs(x - xs), abs(x - xe)
+        if min(ds, de) <= self.HANDLE_HIT:
+            if abs(ds - de) < 0.5:          # overlapping on screen: pick by side
+                return "start" if x < xs else "end"
+            return "start" if ds < de else "end"
+        return None
+
+    # --- constraints (shared with the dialog)
+    @staticmethod
+    def clamp_fades(start: int, end: int, fade_in: int, fade_out: int) -> tuple[int, int]:
+        half = min((end - start) // 2, MAX_FADE_MS)
+        return max(0, min(int(fade_in), half)), max(0, min(int(fade_out), half))
+
+    def _drag_to(self, x: float) -> None:
+        ms = int(round(self.x_to_time(x)))
+        if self._drag == "start":
+            start = max(0, min(ms, self._end - MIN_SELECTION_MS))
+            if start != self._start:
+                self._start = start
+                self._fade_in, self._fade_out = self.clamp_fades(start, self._end, self._fade_in,
+                                                                 self._fade_out)
+                self.selectionEdited.emit(self._start, self._end)
+        elif self._drag == "end":
+            end = min(self._duration, max(ms, self._start + MIN_SELECTION_MS))
+            if end != self._end:
+                self._end = end
+                self._fade_in, self._fade_out = self.clamp_fades(self._start, end, self._fade_in,
+                                                                 self._fade_out)
+                self.selectionEdited.emit(self._start, self._end)
+        elif self._drag == "fade_in":
+            fi, _ = self.clamp_fades(self._start, self._end, ms - self._start, 0)
+            if fi != self._fade_in:
+                self._fade_in = fi
+                self.fadesEdited.emit(self._fade_in, self._fade_out)
+        elif self._drag == "fade_out":
+            _, fo = self.clamp_fades(self._start, self._end, 0, self._end - ms)
+            if fo != self._fade_out:
+                self._fade_out = fo
+                self.fadesEdited.emit(self._fade_in, self._fade_out)
+        self.update()
+
+    # --- mouse
+    def mousePressEvent(self, e):
+        if e.button() != Qt.LeftButton or self._state != "ready":
+            return super().mousePressEvent(e)
+        pos = e.position()
+        self._drag = self._hit(pos) or "click"
+        self._press_x = pos.x()
+        self._press_view = self._view_start
+        self.update()
+        e.accept()
+
+    def mouseMoveEvent(self, e):
+        pos = e.position()
+        if self._drag in ("start", "end", "fade_in", "fade_out"):
+            self._drag_to(pos.x())
+        elif self._drag in ("click", "pan"):
+            if self._drag == "click" and abs(pos.x() - self._press_x) > 4 and self._zoom > 1:
+                self._drag = "pan"
+                self.setCursor(Qt.ClosedHandCursor)
+            if self._drag == "pan":
+                ms_per_px = self.view_length() / max(1.0, self._wave_rect().width())
+                self.set_view_start(self._press_view - (pos.x() - self._press_x) * ms_per_px)
+        else:
+            hover = self._hit(pos)
+            if hover != self._hover:
+                self._hover = hover
+                if hover in ("start", "end", "fade_in", "fade_out"):
+                    self.setCursor(Qt.SizeHorCursor)
+                else:
+                    self.unsetCursor()
+                self.update()
+        e.accept()
+
+    def mouseReleaseEvent(self, e):
+        if e.button() != Qt.LeftButton:
+            return super().mouseReleaseEvent(e)
+        drag, self._drag = self._drag, None
+        if drag == "click":
+            self.seekRequested.emit(int(round(max(0.0, min(self._duration, self.x_to_time(e.position().x()))))))
+        if drag == "pan":
+            self.unsetCursor()
+        self.update()
+        e.accept()
+
+    def leaveEvent(self, e):
+        if self._hover and not self._drag:
+            self._hover = None
+            self.unsetCursor()
+            self.update()
+        super().leaveEvent(e)
+
+    def wheelEvent(self, e):
+        if self._state != "ready":
+            return super().wheelEvent(e)
+        d = e.angleDelta()
+        dx, dy = d.x(), d.y()
+        if e.modifiers() & Qt.ShiftModifier and not dx:
+            dx, dy = dy, 0
+        if dx:
+            self.set_view_start(self._view_start - dx / 120.0 * self.view_length() * 0.15)
+        if dy:
+            self._wheel_acc += dy
+            x = e.position().x()
+            while abs(self._wheel_acc) >= 120:
+                step = 1 if self._wheel_acc > 0 else -1
+                self._wheel_acc -= step * 120
+                anchor = self.x_to_time(x)
+                if step > 0:
+                    self.zoom_in(anchor, x)
+                else:
+                    self.zoom_out(anchor, x)
+        e.accept()
+
+    # --- painting
+    def paintEvent(self, _e):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        full = QRectF(self.rect())
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(theme.CONTENT))
+        p.drawRoundedRect(full, 12, 12)
+        if self._state != "ready":
+            self._paint_placeholder(p, full)
+            return
+        area = self._wave_rect()
+        p.save()
+        p.setClipRect(QRectF(area.left() - self.PAD_X + 1, 0, area.width() + 2 * self.PAD_X - 2, self.height()))
+        self._paint_ruler(p, area)
+        xs, xe = self.time_to_x(self._start), self.time_to_x(self._end)
+        kept = QRectF(QPointF(max(area.left(), xs), area.top()), QPointF(min(area.right(), xe), area.bottom()))
+        if kept.width() > 0:
+            p.fillRect(kept, theme.qcolor(theme.ACCENT, 0.06))
+        p.setPen(QPen(QColor(theme.BORDER), 1))
+        p.drawLine(QPointF(area.left(), area.center().y()), QPointF(area.right(), area.center().y()))
+        self._paint_bars(p, area)
+        self._paint_fades(p, area, xs, xe)
+        self._paint_handles(p, area, xs, xe)
+        self._paint_playhead(p, area)
+        self._paint_bubble(p, area)
+        p.restore()
+
+    def _paint_placeholder(self, p: QPainter, full: QRectF) -> None:
+        area = self._wave_rect()
+        mid = area.center().y()
+        if self._state == "loading":
+            # skeleton: faint static bars, so the layout does not jump when the peaks arrive
+            p.setPen(Qt.NoPen)
+            p.setBrush(theme.qcolor(theme.SURFACE_3, 0.55))
+            x, i = area.left(), 0
+            rects = []
+            while x < area.right():
+                h = 3 + 10 * abs(math.sin(i * 0.21)) * abs(math.sin(i * 0.047 + 1))
+                rects.append(QRectF(x, mid - h, self.BAR_W, 2 * h))
+                x += self.BAR_PITCH
+                i += 1
+            p.drawRects(rects)
+            box = QRectF(full.center().x() - 140, mid - 18, 280, 36)
+            p.setBrush(QColor(theme.CONTENT))
+            p.drawRoundedRect(box, 10, 10)
+            p.setPen(QColor(theme.TEXT_DIM))
+            p.drawText(box, Qt.AlignCenter, LOADING_TEXT)
+            return
+        f = QFont(self.font())
+        f.setWeight(QFont.DemiBold)
+        fm = QFontMetrics(f)
+        title = "Impossibile caricare la forma d'onda"
+        w = fm.horizontalAdvance(title)
+        top = mid - 34
+        draw_symbol(p, "warning", QRectF(full.center().x() - w / 2 - 28, top + 1, 20, 20), QColor(theme.WARNING))
+        p.setFont(f)
+        p.setPen(QColor(theme.TEXT))
+        p.drawText(QRectF(full.center().x() - w / 2 - 2, top, w + 8, 22), Qt.AlignVCenter | Qt.AlignLeft, title)
+        p.setFont(self.font())
+        p.setPen(QColor(theme.TEXT_DIM))
+        msg = QFontMetrics(self.font()).elidedText(self._message, Qt.ElideRight, int(full.width() - 60))
+        p.drawText(QRectF(30, top + 26, full.width() - 60, 20), Qt.AlignCenter, msg)
+        p.setPen(QColor(theme.TEXT_FAINT))
+        p.drawText(QRectF(30, top + 48, full.width() - 60, 20), Qt.AlignCenter,
+                   "Taglio e dissolvenze non sono disponibili; amplificazione e normalizzazione sì.")
+
+    def _paint_ruler(self, p: QPainter, area: QRectF) -> None:
+        vl = self.view_length()
+        px_per_ms = area.width() / max(1.0, vl)
+        step = 600_000
+        for s in (100, 200, 500, 1000, 2000, 5000, 10_000, 15_000, 30_000, 60_000, 120_000, 300_000):
+            if s * px_per_ms >= 70:
+                step = s
+                break
+        sub = {"1": 5, "2": 4, "5": 5, "3": 3}.get(str(step)[0], 2)
+        minor = step / sub
+        f = QFont(self.font())
+        f.setPointSizeF(max(7.0, f.pointSizeF() * 0.82))
+        p.setFont(f)
+        base = float(self.RULER_H)
+        p.setPen(QPen(QColor(theme.BORDER), 1))
+        p.drawLine(QPointF(area.left() - self.PAD_X, base), QPointF(area.right() + self.PAD_X, base))
+        first = math.floor(self._view_start / minor) * minor
+        t = first
+        end_t = self._view_start + vl + minor
+        k = int(round(first / minor))
+        tick_pen = QPen(QColor(theme.SURFACE_4), 1)
+        while t <= end_t:
+            x = round(self.time_to_x(t)) + 0.5
+            if area.left() - 1 <= x <= area.right() + 1 and t <= self._duration + 1:
+                major = k % sub == 0
+                p.setPen(tick_pen if not major else QPen(QColor(theme.TEXT_FAINT), 1))
+                p.drawLine(QPointF(x, base - (7 if major else 3)), QPointF(x, base))
+                if major:
+                    p.setPen(QColor(theme.TEXT_FAINT))
+                    p.drawText(QRectF(x + 4, 2, 80, base - 6), Qt.AlignLeft | Qt.AlignVCenter, format_time(t, 1))
+            t += minor
+            k += 1
+
+    def _paint_bars(self, p: QPainter, area: QRectF) -> None:
+        amps = self._amps
+        n = len(amps)
+        if not n:
+            return
+        dur = float(self._duration)
+        ms_per_px = self.view_length() / max(1.0, area.width())
+        half = area.height() / 2 - 2
+        mid = area.center().y()
+        kept, dim, clipped = [], [], []
+        pitch = self.BAR_PITCH
+        x = math.floor(area.left())
+        right = area.right()
+        while x < right:
+            t0 = self._view_start + (x - area.left()) * ms_per_px
+            t1 = t0 + pitch * ms_per_px
+            b0, b1 = t0 / dur * n, t1 / dur * n
+            i0 = int(b0)
+            if i0 >= n:
+                break
+            i1 = int(math.ceil(b1))
+            if i1 - i0 <= 1:
+                f = (b0 + b1) / 2 - 0.5
+                j = max(0, min(n - 1, int(math.floor(f))))
+                fr = min(1.0, max(0.0, f - j))
+                a = amps[j] * (1 - fr) + amps[min(j + 1, n - 1)] * fr
+            else:
+                a = max(amps[i0:min(i1, n)])
+            tc = (t0 + t1) / 2
+            if self._start <= tc <= self._end:
+                a *= self._gain
+                bucket = kept
+                if a > 1.0:          # would clip: full height with warning-colored tips
+                    a = 1.0
+                    clipped.append(QRectF(x, mid - half, self.BAR_W, 4))
+                    clipped.append(QRectF(x, mid + half - 4, self.BAR_W, 4))
+            else:
+                bucket = dim
+            h = max(0.75, a * half)
+            bucket.append(QRectF(x, mid - h, self.BAR_W, 2 * h))
+            x += pitch
+        p.save()
+        p.setRenderHint(QPainter.Antialiasing, False)
+        p.setPen(Qt.NoPen)
+        for rects, color in ((dim, theme.qcolor(theme.TEXT_FAINT, 0.38)), (kept, QColor(theme.ACCENT)),
+                             (clipped, QColor(theme.WARNING))):
+            if rects:
+                p.setBrush(color)
+                p.drawRects(rects)
+        p.restore()
+        # trimmed-away parts: darken a bit more
+        shade = theme.qcolor(theme.CONTENT, 0.45)
+        xs, xe = self.time_to_x(self._start), self.time_to_x(self._end)
+        if xs > area.left():
+            p.fillRect(QRectF(QPointF(area.left(), area.top()), QPointF(min(xs, area.right()), area.bottom())), shade)
+        if xe < area.right():
+            p.fillRect(QRectF(QPointF(max(xe, area.left()), area.top()), QPointF(area.right(), area.bottom())), shade)
+
+    def _paint_fades(self, p: QPainter, area: QRectF, xs: float, xe: float) -> None:
+        top, bottom, mid = area.top(), area.bottom(), area.center().y()
+        veil = theme.qcolor(theme.CONTENT, 0.62)
+        line = QPen(theme.qcolor(theme.TEXT, 0.75), 1.3)
+        for x0, x1, active in ((xs, self.time_to_x(self._start + self._fade_in), self._fade_in > 0),
+                               (xe, self.time_to_x(self._end - self._fade_out), self._fade_out > 0)):
+            if not active:
+                continue
+            p.setPen(Qt.NoPen)
+            p.setBrush(veil)
+            p.drawPolygon(QPolygonF([QPointF(x0, top), QPointF(x1, top), QPointF(x0, mid)]))
+            p.drawPolygon(QPolygonF([QPointF(x0, bottom), QPointF(x1, bottom), QPointF(x0, mid)]))
+            p.setPen(line)
+            p.drawLine(QPointF(x0, mid), QPointF(x1, top))
+            p.drawLine(QPointF(x0, mid), QPointF(x1, bottom))
+        # knobs on the top edge
+        for which in ("fade_in", "fade_out"):
+            c = self.handle_pos(which)
+            hot = self._hover == which or self._drag == which
+            r = 6.5 if hot else 5.0
+            p.setPen(QPen(QColor(theme.ACCENT), 2))
+            p.setBrush(QColor("#FFFFFF") if hot else QColor(theme.TEXT))
+            p.drawEllipse(c, r, r)
+
+    def _paint_handles(self, p: QPainter, area: QRectF, xs: float, xe: float) -> None:
+        for which, x in (("start", xs), ("end", xe)):
+            hot = self._hover == which or self._drag == which
+            color = QColor(theme.ACCENT_HOVER if hot else theme.ACCENT)
+            p.setPen(QPen(color, 2))
+            p.drawLine(QPointF(x, area.top()), QPointF(x, area.bottom()))
+            gw, gh = (10, 34) if hot else (8, 28)
+            grip = QRectF(x - gw / 2, area.center().y() - gh / 2, gw, gh)
+            p.setPen(Qt.NoPen)
+            p.setBrush(color)
+            p.drawRoundedRect(grip, 4, 4)
+            p.setPen(QPen(QColor(theme.ACCENT_TEXT), 1.2))
+            for dy in (-5, 0, 5):
+                y = grip.center().y() + dy
+                p.drawLine(QPointF(x - 2, y), QPointF(x + 2, y))
+
+    def _paint_playhead(self, p: QPainter, area: QRectF) -> None:
+        if self._playhead is None:
+            return
+        x = self.time_to_x(self._playhead)
+        if x < area.left() - 1 or x > area.right() + 1:
+            return
+        color = QColor("#FFFFFF") if self._playing else theme.qcolor(theme.TEXT, 0.45)
+        p.setPen(QPen(color, 1.6))
+        p.drawLine(QPointF(x, self.RULER_H - 2), QPointF(x, area.bottom()))
+        p.setPen(Qt.NoPen)
+        p.setBrush(color)
+        y = self.RULER_H - 2
+        p.drawPolygon(QPolygonF([QPointF(x - 5, y - 7), QPointF(x + 5, y - 7), QPointF(x, y)]))
+
+    def _paint_bubble(self, p: QPainter, area: QRectF) -> None:
+        if self._drag not in ("start", "end", "fade_in", "fade_out"):
+            return
+        if self._drag == "start":
+            x, text = self.time_to_x(self._start), "Inizio " + format_time(self._start, 3)
+        elif self._drag == "end":
+            x, text = self.time_to_x(self._end), "Fine " + format_time(self._end, 3)
+        elif self._drag == "fade_in":
+            x, text = self.handle_pos("fade_in").x(), f"Entrata {self._fade_in} ms"
+        else:
+            x, text = self.handle_pos("fade_out").x(), f"Uscita {self._fade_out} ms"
+        f = QFont(self.font())
+        f.setWeight(QFont.DemiBold)
+        fm = QFontMetrics(f)
+        w, h = fm.horizontalAdvance(text) + 16, fm.height() + 8
+        bx = max(area.left(), min(area.right() - w, x - w / 2))
+        box = QRectF(bx, area.top() + 12, w, h)
+        p.setPen(QPen(QColor(theme.SURFACE_4), 1))
+        p.setBrush(QColor(theme.SURFACE_3))
+        p.drawRoundedRect(box, 6, 6)
+        p.setFont(f)
+        p.setPen(QColor(theme.TEXT))
+        p.drawText(box, Qt.AlignCenter, text)
+
+
+# --- Small widgets --------------------------------------------------------------------
+
+class _PlayButton(QAbstractButton):
+    """Round accent play/stop button."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._playing = False
+        self.setFixedSize(40, 40)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setAttribute(Qt.WA_Hover, True)
+        self.setFocusPolicy(Qt.TabFocus)
+
+    def set_playing(self, on: bool) -> None:
+        self._playing = bool(on)
+        self.setToolTip("Ferma l'anteprima (Spazio)" if on else
+                        "Ascolta il risultato dall'inizio della selezione (Spazio)")
+        self.update()
+
+    def is_playing(self) -> bool:
+        return self._playing
+
+    def sizeHint(self):
+        return QSize(40, 40)
+
+    def paintEvent(self, _e):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        r = QRectF(self.rect()).adjusted(1, 1, -1, -1)
+        if not self.isEnabled():
+            bg, fg = QColor(theme.SURFACE_3), QColor(theme.TEXT_FAINT)
+        else:
+            bg = QColor(theme.ACCENT_PRESSED if self.isDown() else
+                        theme.ACCENT_HOVER if self.underMouse() else theme.ACCENT)
+            fg = QColor(theme.ACCENT_TEXT)
+        p.setPen(Qt.NoPen)
+        p.setBrush(bg)
+        p.drawEllipse(r)
+        inset = r.width() * 0.24
+        draw_symbol(p, "stop" if self._playing else "play", r.adjusted(inset, inset, -inset, -inset), fg)
+
+
+class _JumpSlider(QSlider):
+    """Horizontal slider that jumps to the clicked position; double click = reset value."""
+
+    def __init__(self, reset_value: int | None = None, parent=None):
+        super().__init__(Qt.Horizontal, parent)
+        self._reset = reset_value
+        self.setCursor(Qt.PointingHandCursor)
+
+    def mousePressEvent(self, e):
+        if e.button() == Qt.LeftButton and self.maximum() > self.minimum():
+            opt = QStyleOptionSlider()
+            self.initStyleOption(opt)
+            handle = self.style().subControlRect(QStyle.CC_Slider, opt, QStyle.SC_SliderHandle, self)
+            if not handle.contains(e.position().toPoint()):
+                span = max(1, self.width() - handle.width())
+                pos = int(e.position().x() - handle.width() / 2)
+                self.setValue(QStyle.sliderValueFromPosition(self.minimum(), self.maximum(), pos, span))
+        super().mousePressEvent(e)
+
+    def mouseDoubleClickEvent(self, e):
+        if self._reset is not None:
+            self.setValue(self._reset)
+            e.accept()
+            return
+        super().mouseDoubleClickEvent(e)
+
+
+class _GainSlider(_JumpSlider):
+    """Bipolar slider: the accent fill grows from the 0 dB mark, not from the left end."""
+
+    HANDLE = 14
+
+    def __init__(self, parent=None):
+        super().__init__(0, parent)
+        self.setAttribute(Qt.WA_Hover, True)
+        self.setMinimumHeight(20)
+
+    def _x(self, value: int) -> float:
+        span = max(1, self.width() - self.HANDLE)
+        return self.HANDLE / 2 + QStyle.sliderPositionFromValue(self.minimum(), self.maximum(), value, span)
+
+    def paintEvent(self, _e):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        cy = self.height() / 2
+        on = self.isEnabled()
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(theme.SURFACE_4))
+        p.drawRoundedRect(QRectF(0, cy - 2, self.width(), 4), 2, 2)
+        x0, xv = self._x(0), self._x(self.value())
+        if abs(xv - x0) > 0.5:
+            p.setBrush(QColor(theme.ACCENT if on else theme.TEXT_FAINT))
+            p.drawRoundedRect(QRectF(min(x0, xv), cy - 2, abs(xv - x0), 4), 2, 2)
+        p.setBrush(QColor(theme.TEXT_FAINT))
+        p.drawRoundedRect(QRectF(x0 - 1, cy - 6, 2, 12), 1, 1)
+        hover = self.underMouse() or self.isSliderDown()
+        p.setBrush(QColor("#FFFFFF" if hover else "#F4F5F7") if on else QColor(theme.TEXT_FAINT))
+        r = self.HANDLE / 2
+        p.drawEllipse(QPointF(xv, cy), r, r)
+
+
+def _caption(text: str) -> QLabel:
+    lb = QLabel(text)
+    lb.setObjectName("caption")
+    return lb
+
+
+def _card(symbol: str, title: str) -> tuple[QFrame, QVBoxLayout]:
+    card = QFrame()
+    card.setObjectName("editorCard")
+    lay = QVBoxLayout(card)
+    lay.setContentsMargins(14, 12, 14, 12)
+    lay.setSpacing(8)
+    head = QHBoxLayout()
+    head.setSpacing(8)
+    ic = QLabel()
+    ic.setPixmap(symbol_pixmap(symbol, 16, theme.TEXT_DIM, card.devicePixelRatioF()))
+    ic.setFixedSize(16, 16)
+    lb = QLabel(title)
+    lb.setObjectName("cardTitle")
+    head.addWidget(ic)
+    head.addWidget(lb)
+    head.addStretch(1)
+    lay.addLayout(head)
+    return card, lay
+
+
+def _ms_label() -> QLabel:
+    lb = QLabel("0 ms")
+    lb.setObjectName("dim")
+    lb.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+    lb.setMinimumWidth(QFontMetrics(lb.font()).horizontalAdvance("30000 ms") + 4)
+    return lb
+
+
+# --- Dialog -----------------------------------------------------------------------------
+
+class AudioEditorDialog(QDialog):
+    """Trim, fades, gain and normalize for one sound, with preview and export.
+
+    `loader` (tests): an object with load()/cancel() and ready/failed signals; by default
+    make_waveform_loader() builds soundboard.waveform.WaveformLoader."""
+
+    def __init__(self, library, engine, sound_id: str, parent=None, *, loader=None):
+        super().__init__(parent)
+        theme.apply_theme()
+        self._library = library
+        self._engine = engine
+        self._id = sound_id
+        s = library.get(sound_id)
+        if s is None:
+            raise KeyError(sound_id)
+        self._path = s.path
+        self._name = s.name
+        self._duration = 0                          # original length, known once the peaks load
+        self._start = int(s.trim_start_ms)
+        self._end: int | None = s.trim_end_ms       # None until the duration is known (= file end)
+        self._fade_in = int(s.fade_in_ms)
+        self._fade_out = int(s.fade_out_ms)
+        self._gain_db = float(s.gain_db)
+        self._normalize = bool(s.normalize)
+        self._stored = {f: getattr(s, f) for f in EDIT_FIELDS}
+        self._initial = dict(self._stored)
+        self._previewing = False
+        self._in_engine_call = False
+        self._last_pos: int | None = None
+        self._exporting: str | None = None
+        self._exported: str | None = None
+        self._cleaned = False
+        self._syncing = False
+        self._can_preview = callable(getattr(engine, "preview", None))
+        self._can_export = callable(getattr(engine, "export_edited", None))
+        self._loader = None
+
+        self.setObjectName("audioEditor")
+        self.setWindowTitle(f"Modifica audio · {s.name}")
+        self.setModal(True)
+        self.setSizeGripEnabled(True)
+        self.setMinimumSize(760, 500)
+        self.resize(900, 540)
+        self.setStyleSheet(self._local_style())
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(20, 18, 20, 16)
+        root.setSpacing(12)
+        root.addLayout(self._build_header(s))
+        root.addWidget(self._build_wave_area(), 1)
+        root.addLayout(self._build_transport())
+        root.addLayout(self._build_controls())
+        root.addLayout(self._build_buttons())
+
+        self._restart_timer = QTimer(self)
+        self._restart_timer.setSingleShot(True)
+        self._restart_timer.setInterval(PREVIEW_RESTART_MS)
+        self._restart_timer.timeout.connect(self._restart_preview)
+
+        # keyboard
+        for seq, fn in ((QKeySequence(Qt.Key_Space), self.toggle_preview),
+                        (QKeySequence(Qt.Key_Home), lambda: self.jump("start")),
+                        (QKeySequence(Qt.Key_End), lambda: self.jump("end")),
+                        (QKeySequence("Ctrl+S"), self.save)):
+            sc = QShortcut(seq, self)
+            sc.setContext(Qt.WindowShortcut)
+            sc.activated.connect(fn)
+
+        # engine
+        self._engine_conns = []
+        for sig_name, slot in (("preview_position", self._on_preview_position),
+                               ("preview_stopped", self._on_preview_stopped),
+                               ("preview_failed", self._on_preview_failed),
+                               ("export_finished", self._on_export_finished)):
+            sig = getattr(engine, sig_name, None)
+            if sig is not None:
+                try:
+                    sig.connect(slot)
+                    self._engine_conns.append((sig, slot))
+                except (RuntimeError, TypeError, AttributeError):
+                    pass
+
+        self._sync_widgets()
+        self._sync_scroll()
+        self._start_loading(loader)
+
+    # ------------------------------------------------------------------ building
+    @staticmethod
+    def _local_style() -> str:
+        return f"""
+QDialog#audioEditor {{ background: {theme.CHROME}; }}
+QFrame#editorCard {{ background: {theme.PANEL}; border-radius: 12px; }}
+QDoubleSpinBox {{
+    background: {theme.SURFACE_2}; color: {theme.TEXT};
+    border: 1px solid transparent; border-radius: 8px; padding: 0px 8px; min-height: 30px;
+    selection-background-color: {theme.ACCENT}; selection-color: {theme.ACCENT_TEXT};
+}}
+QDoubleSpinBox:hover {{ border-color: {theme.SURFACE_4}; }}
+QDoubleSpinBox:focus {{ border-color: {theme.ACCENT}; }}
+QDoubleSpinBox:disabled {{ color: {theme.TEXT_FAINT}; }}
+QDoubleSpinBox::up-button, QDoubleSpinBox::down-button {{ subcontrol-origin: border; width: 0px; border: none; }}
+QScrollBar#waveScroll:horizontal {{ height: 8px; background: transparent; margin: 0px 12px; }}
+QScrollBar#waveScroll::handle:horizontal {{ background: {theme.SURFACE_3}; border-radius: 4px; min-width: 40px; }}
+QScrollBar#waveScroll::handle:horizontal:hover {{ background: {theme.SURFACE_4}; }}
+QScrollBar#waveScroll::handle:horizontal:disabled {{ background: transparent; }}
+QScrollBar#waveScroll::add-line, QScrollBar#waveScroll::sub-line {{ width: 0px; height: 0px; }}
+QScrollBar#waveScroll::add-page, QScrollBar#waveScroll::sub-page {{ background: transparent; }}
+QLabel#value {{ font-weight: 600; }}
+QLabel#videoNote {{ color: {theme.WARNING}; font-size: 12px; }}
+QToolButton#chip:disabled {{ color: {theme.TEXT_FAINT}; background: {theme.SURFACE_2}; }}
+"""
+
+    def _build_header(self, s) -> QHBoxLayout:
+        head = QHBoxLayout()
+        head.setSpacing(12)
+        icon = QLabel()
+        icon.setFixedSize(42, 42)
+        icon.setPixmap(render_sound_icon(s.id, s.name, s.icon, 42, 10, self.devicePixelRatioF()))
+        head.addWidget(icon, 0, Qt.AlignTop)
+        col = QVBoxLayout()
+        col.setSpacing(1)
+        self._title = QLabel(s.name)
+        self._title.setObjectName("pageTitle")
+        self._title.setStyleSheet("font-size: 17px;")
+        col.addWidget(self._title)
+        sub = QHBoxLayout()
+        sub.setSpacing(10)
+        self._file_label = QLabel(Path(s.path).name)
+        self._file_label.setObjectName("caption")
+        self._file_label.setToolTip(s.path)
+        sub.addWidget(self._file_label)
+        self._video_note = QLabel(VIDEO_NOTE)
+        self._video_note.setObjectName("videoNote")
+        self._video_note.setVisible(is_video(s.path))
+        sub.addWidget(self._video_note)
+        sub.addStretch(1)
+        col.addLayout(sub)
+        head.addLayout(col, 1)
+        self._orig_label = QLabel("")
+        self._orig_label.setObjectName("caption")
+        head.addWidget(self._orig_label, 0, Qt.AlignRight | Qt.AlignVCenter)
+        return head
+
+    def _build_wave_area(self) -> QWidget:
+        box = QWidget()
+        lay = QVBoxLayout(box)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(4)
+        self.wave = WaveformView()
+        self.wave.setMinimumHeight(170)
+        lay.addWidget(self.wave, 1)
+        self._scroll = QScrollBar(Qt.Horizontal)
+        self._scroll.setObjectName("waveScroll")
+        self._scroll.setCursor(Qt.PointingHandCursor)
+        lay.addWidget(self._scroll)
+        self.wave.selectionEdited.connect(lambda a, b: self._apply(start=a, end=b))
+        self.wave.fadesEdited.connect(lambda a, b: self._apply(fade_in=a, fade_out=b))
+        self.wave.seekRequested.connect(self._on_seek)
+        self.wave.viewChanged.connect(self._sync_scroll)
+        self._scroll.valueChanged.connect(lambda v: self.wave.set_view_start(v))
+        return box
+
+    def _build_transport(self) -> QHBoxLayout:
+        row = QHBoxLayout()
+        row.setSpacing(10)
+        self._play = _PlayButton()
+        self._play.set_playing(False)
+        self._play.setEnabled(self._can_preview)
+        if not self._can_preview:
+            self._play.setToolTip("Anteprima non disponibile")
+        self._play.clicked.connect(self.toggle_preview)
+        row.addWidget(self._play)
+        col = QVBoxLayout()
+        col.setSpacing(0)
+        self._pos_label = QLabel("Anteprima")
+        self._pos_label.setObjectName("value")
+        col.addWidget(self._pos_label)
+        hint = QLabel("Spazio: riproduci/ferma · clic sulla forma d'onda: ascolta da quel punto")
+        hint.setObjectName("hint")
+        col.addWidget(hint)
+        row.addLayout(col)
+        row.addStretch(1)
+        zl = QLabel("Zoom")
+        zl.setObjectName("hint")
+        zl.setToolTip("Rotella del mouse sulla forma d'onda: zoom attorno al puntatore")
+        row.addWidget(zl)
+        self._zoom_out = QToolButton()
+        self._zoom_out.setObjectName("chip")
+        self._zoom_out.setText("−")
+        self._zoom_out.setToolTip("Riduci lo zoom")
+        self._zoom_in = QToolButton()
+        self._zoom_in.setObjectName("chip")
+        self._zoom_in.setText("+")
+        self._zoom_in.setToolTip("Aumenta lo zoom")
+        self._zoom_label = QLabel("1x")
+        self._zoom_label.setObjectName("dim")
+        self._zoom_label.setAlignment(Qt.AlignCenter)
+        self._zoom_label.setFixedWidth(30)
+        for w in (self._zoom_out, self._zoom_in):
+            w.setCursor(Qt.PointingHandCursor)
+            w.setFixedSize(26, 24)
+            w.setFocusPolicy(Qt.NoFocus)
+        row.addWidget(self._zoom_out)
+        row.addWidget(self._zoom_label)
+        row.addWidget(self._zoom_in)
+        self._zoom_in.clicked.connect(lambda: self.wave.zoom_in())
+        self._zoom_out.clicked.connect(lambda: self.wave.zoom_out())
+        return row
+
+    def _time_spin(self) -> QDoubleSpinBox:
+        sp = QDoubleSpinBox()
+        sp.setDecimals(3)
+        sp.setSingleStep(0.01)
+        sp.setSuffix(" s")
+        sp.setKeyboardTracking(False)
+        sp.setButtonSymbols(QDoubleSpinBox.NoButtons)
+        sp.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        sp.setMinimumWidth(96)
+        sp.installEventFilter(self)
+        return sp
+
+    def _build_controls(self) -> QHBoxLayout:
+        row = QHBoxLayout()
+        row.setSpacing(10)
+
+        # trim
+        card, lay = _card("scissors", "Taglio")
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(10)
+        grid.setVerticalSpacing(6)
+        self.start_spin = self._time_spin()
+        self.start_spin.setToolTip("Inizio della parte da tenere (secondi)")
+        self.end_spin = self._time_spin()
+        self.end_spin.setToolTip("Fine della parte da tenere (secondi)")
+        self._len_label = QLabel("—")
+        self._len_label.setObjectName("value")
+        self._len_label.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        grid.addWidget(_caption("Inizio"), 0, 0)
+        grid.addWidget(self.start_spin, 0, 1)
+        grid.addWidget(_caption("Fine"), 1, 0)
+        grid.addWidget(self.end_spin, 1, 1)
+        grid.addWidget(_caption("Durata"), 2, 0)
+        grid.addWidget(self._len_label, 2, 1)
+        grid.setColumnStretch(1, 1)
+        lay.addLayout(grid)
+        lay.addStretch(1)
+        row.addWidget(card, 10)
+        self.start_spin.valueChanged.connect(lambda v: self._apply(start=int(round(v * 1000))))
+        self.end_spin.valueChanged.connect(lambda v: self._apply(end=int(round(v * 1000))))
+
+        # fades
+        card, lay = _card("sounds", "Dissolvenza")
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(10)
+        grid.setVerticalSpacing(10)
+        self.fade_in_slider = _JumpSlider(0)
+        self.fade_in_slider.setToolTip("Dissolvenza in entrata (doppio clic: nessuna)")
+        self.fade_out_slider = _JumpSlider(0)
+        self.fade_out_slider.setToolTip("Dissolvenza in uscita (doppio clic: nessuna)")
+        self._fade_in_label = _ms_label()
+        self._fade_out_label = _ms_label()
+        for sl in (self.fade_in_slider, self.fade_out_slider):
+            sl.setSingleStep(10)
+            sl.setPageStep(100)
+            sl.setMinimumWidth(110)
+        grid.addWidget(_caption("In entrata"), 0, 0)
+        grid.addWidget(self.fade_in_slider, 0, 1)
+        grid.addWidget(self._fade_in_label, 0, 2)
+        grid.addWidget(_caption("In uscita"), 1, 0)
+        grid.addWidget(self.fade_out_slider, 1, 1)
+        grid.addWidget(self._fade_out_label, 1, 2)
+        grid.setColumnStretch(1, 1)
+        lay.addLayout(grid)
+        self._fade_hint = QLabel("Massimo: metà della selezione")
+        self._fade_hint.setObjectName("hint")
+        lay.addWidget(self._fade_hint)
+        lay.addStretch(1)
+        row.addWidget(card, 13)
+        self.fade_in_slider.valueChanged.connect(lambda v: self._apply(fade_in=v))
+        self.fade_out_slider.valueChanged.connect(lambda v: self._apply(fade_out=v))
+
+        # volume
+        card, lay = _card("speaker", "Volume")
+        lo, hi = EDIT_GAIN_RANGE
+        gain_row = QHBoxLayout()
+        gain_row.setSpacing(8)
+        self.gain_slider = _GainSlider()
+        self.gain_slider.setRange(int(lo * 10), int(hi * 10))
+        self.gain_slider.setSingleStep(5)
+        self.gain_slider.setPageStep(10)
+        self.gain_slider.setMinimumWidth(100)
+        self.gain_slider.setToolTip("Amplificazione (doppio clic: 0 dB)")
+        self.gain_spin = QDoubleSpinBox()
+        self.gain_spin.setRange(lo, hi)
+        self.gain_spin.setDecimals(1)
+        self.gain_spin.setSingleStep(0.5)
+        self.gain_spin.setSuffix(" dB")
+        self.gain_spin.setKeyboardTracking(False)
+        self.gain_spin.setButtonSymbols(QDoubleSpinBox.NoButtons)
+        self.gain_spin.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        self.gain_spin.setFixedWidth(78)
+        self.gain_spin.installEventFilter(self)
+        self.gain_reset = QToolButton()
+        self.gain_reset.setObjectName("chip")
+        self.gain_reset.setText("0 dB")
+        self.gain_reset.setToolTip("Nessuna amplificazione")
+        self.gain_reset.setCursor(Qt.PointingHandCursor)
+        lay.addWidget(_caption("Amplificazione"))
+        gain_row.addWidget(self.gain_slider, 1)
+        gain_row.addWidget(self.gain_spin)
+        gain_row.addWidget(self.gain_reset)
+        lay.addLayout(gain_row)
+        lay.addSpacing(2)
+        self.normalize_check = QCheckBox("Normalizza")
+        peak = f"{NORMALIZE_PEAK_DB:g}".replace("-", "−")
+        self.normalize_check.setToolTip(f"Porta il picco a {peak} dB")
+        self.normalize_check.setCursor(Qt.PointingHandCursor)
+        lay.addWidget(self.normalize_check)
+        lay.addStretch(1)
+        row.addWidget(card, 14)
+        self.gain_slider.valueChanged.connect(lambda v: self._apply(gain=v / 10.0))
+        self.gain_spin.valueChanged.connect(lambda v: self._apply(gain=v))
+        self.gain_reset.clicked.connect(lambda: self._apply(gain=0.0))
+        self.normalize_check.toggled.connect(lambda on: self._apply(normalize=bool(on)))
+        return row
+
+    def _build_buttons(self) -> QHBoxLayout:
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        self.reset_btn = QPushButton("Ripristina originale")
+        self.reset_btn.setIcon(symbol_icon("restart", theme.TEXT_DIM))
+        self.reset_btn.setToolTip("Annulla taglio, dissolvenze, amplificazione e normalizzazione")
+        self.export_btn = QPushButton("Esporta…")
+        self.export_btn.setIcon(symbol_icon("folder", theme.TEXT_DIM))
+        self.export_btn.setToolTip("Salva il risultato in un nuovo file (l'originale non cambia)")
+        self.export_btn.setEnabled(self._can_export)
+        for b in (self.reset_btn, self.export_btn):
+            b.setIconSize(QSize(16, 16))
+            b.setCursor(Qt.PointingHandCursor)
+        row.addWidget(self.reset_btn)
+        row.addWidget(self.export_btn)
+        row.addSpacing(6)
+        self.status = QLabel("")
+        self.status.setWordWrap(True)
+        self.status.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+        row.addWidget(self.status, 1)
+        self.add_btn = QPushButton("Aggiungi alla soundboard")
+        self.add_btn.setObjectName("link")
+        self.add_btn.setStyleSheet(f"color: {theme.ACCENT}; font-weight: 600;")
+        self.add_btn.setCursor(Qt.PointingHandCursor)
+        self.add_btn.hide()
+        row.addWidget(self.add_btn)
+        self.cancel_btn = QPushButton("Annulla")
+        self.save_btn = QPushButton("Salva")
+        self.save_btn.setObjectName("primary")
+        self.save_btn.setToolTip("Salva le modifiche (Ctrl+S)")
+        for b in (self.reset_btn, self.export_btn, self.add_btn, self.cancel_btn, self.save_btn):
+            b.setAutoDefault(False)
+            b.setDefault(False)
+        self.cancel_btn.setCursor(Qt.PointingHandCursor)
+        self.save_btn.setCursor(Qt.PointingHandCursor)
+        self.save_btn.setMinimumWidth(96)
+        row.addWidget(self.cancel_btn)
+        row.addWidget(self.save_btn)
+        self.reset_btn.clicked.connect(self.reset_to_original)
+        self.export_btn.clicked.connect(self.export)
+        self.add_btn.clicked.connect(self._add_exported)
+        self.cancel_btn.clicked.connect(self.reject)
+        self.save_btn.clicked.connect(self.save)
+        return row
+
+    # ------------------------------------------------------------------ loading
+    def _start_loading(self, loader) -> None:
+        self.wave.set_loading()
+        key = _cache_key(self._path)
+        if key is not None and key in _PEAK_CACHE:
+            peaks, dur = _PEAK_CACHE[key]
+            self._loader = None
+            QTimer.singleShot(0, self, lambda: self._on_peaks(peaks, dur, cache=False))
+            return
+        if not os.path.isfile(self._path):
+            self._loader = None
+            QTimer.singleShot(0, self, lambda: self._on_peaks_failed(f"File non trovato: {self._path}"))
+            return
+        try:
+            self._loader = loader if loader is not None else make_waveform_loader(self)
+        except Exception as exc:  # waveform module missing or broken
+            self._loader = None
+            msg = f"Forma d'onda non disponibile ({exc})"
+            QTimer.singleShot(0, self, lambda: self._on_peaks_failed(msg))
+            return
+        self._loader.ready.connect(self._on_peaks)
+        self._loader.failed.connect(self._on_peaks_failed)
+        self._loader.load(self._path)
+
+    def _on_peaks(self, peaks, duration_ms, cache: bool = True) -> None:
+        if self._cleaned:
+            return
+        duration_ms = int(duration_ms or 0)
+        if not peaks or duration_ms <= 0:
+            self._on_peaks_failed("Il file non contiene audio")
+            return
+        if cache:
+            key = _cache_key(self._path)
+            if key is not None:
+                _PEAK_CACHE[key] = (list(peaks), duration_ms)
+                while len(_PEAK_CACHE) > _PEAK_CACHE_MAX:
+                    _PEAK_CACHE.pop(next(iter(_PEAK_CACHE)))
+        self._duration = duration_ms
+        self.wave.set_peaks(peaks, duration_ms)
+        self._orig_label.setText("Originale " + format_time(duration_ms, 2))
+        # stored values, fitted to the real length (also the reference for "unsaved changes")
+        self._initial = self._fitted(self._stored)
+        # values the user may already have changed while loading (gain/normalize) are kept
+        st, en, fi, fo = self._fit_trim(self._start, self._end, self._fade_in, self._fade_out)
+        self._start, self._end, self._fade_in, self._fade_out = st, en, fi, fo
+        self._sync_widgets()
+
+    def _on_peaks_failed(self, message: str) -> None:
+        if self._cleaned:
+            return
+        self._duration = 0
+        self.wave.set_error(message or "Errore sconosciuto")
+        self._sync_widgets()
+
+    def _fit_trim(self, start, end, fade_in, fade_out):
+        dur = self._duration
+        if dur < MIN_SELECTION_MS:
+            return 0, dur, 0, 0
+        end = dur if end is None else max(MIN_SELECTION_MS, min(int(end), dur))
+        start = max(0, min(int(start), end - MIN_SELECTION_MS))
+        fi, fo = WaveformView.clamp_fades(start, end, fade_in, fade_out)
+        return start, end, fi, fo
+
+    def _fitted(self, edits: dict) -> dict:
+        st, en, fi, fo = self._fit_trim(edits["trim_start_ms"], edits["trim_end_ms"],
+                                        edits["fade_in_ms"], edits["fade_out_ms"])
+        return self._edits_from(st, en, fi, fo, edits["gain_db"], edits["normalize"])
+
+    # ------------------------------------------------------------------ model
+    def _edits_from(self, start, end, fade_in, fade_out, gain_db, normalize) -> dict:
+        if self._duration and end is not None and end >= self._duration:
+            end = None                       # until the end of the file
+        return {
+            "trim_start_ms": int(start),
+            "trim_end_ms": None if end is None else int(end),
+            "fade_in_ms": int(fade_in),
+            "fade_out_ms": int(fade_out),
+            "gain_db": round(float(gain_db), 2),
+            "normalize": bool(normalize),
+        }
+
+    def edits(self) -> dict:
+        """Current (unsaved) values of the EDIT_FIELDS, as Salva would write them."""
+        return self._edits_from(self._start, self._end, self._fade_in, self._fade_out,
+                                self._gain_db, self._normalize)
+
+    def is_dirty(self) -> bool:
+        self._commit_fields()
+        return self.edits() != self._initial
+
+    def _commit_fields(self) -> None:
+        """Apply a value still being typed in a field (Ctrl+S / Space while the field has focus)."""
+        for sp in (self.start_spin, self.end_spin, self.gain_spin):
+            if sp.isEnabled() and sp.hasFocus():
+                sp.interpretText()
+
+    def _trim_ready(self) -> bool:
+        return self._duration >= MIN_SELECTION_MS and self._end is not None
+
+    def _apply(self, start=None, end=None, fade_in=None, fade_out=None, gain=None, normalize=None) -> None:
+        """Single entry point for every edit: constrain, store, refresh widgets, restart preview."""
+        if self._syncing:
+            return
+        before = self.edits()
+        if self._trim_ready():
+            if start is not None:
+                self._start = max(0, min(int(start), self._end - MIN_SELECTION_MS))
+            if end is not None:
+                self._end = min(self._duration, max(int(end), self._start + MIN_SELECTION_MS))
+            fi = self._fade_in if fade_in is None else fade_in
+            fo = self._fade_out if fade_out is None else fade_out
+            self._fade_in, self._fade_out = WaveformView.clamp_fades(self._start, self._end, fi, fo)
+        if gain is not None:
+            lo, hi = EDIT_GAIN_RANGE
+            self._gain_db = round(max(lo, min(hi, float(gain))), 1)
+        if normalize is not None:
+            self._normalize = bool(normalize)
+        self._sync_widgets()
+        if self.edits() != before:
+            self._clear_status_if_error()
+            if self._previewing:
+                self._restart_timer.start()
+
+    def _sync_widgets(self) -> None:
+        self._syncing = True
+        try:
+            ready = self._trim_ready()
+            for w in (self.start_spin, self.end_spin, self.fade_in_slider, self.fade_out_slider):
+                w.setEnabled(ready)
+            if ready:
+                dur_s = self._duration / 1000.0
+                self.start_spin.setSpecialValueText("")
+                self.end_spin.setSpecialValueText("")
+                self.start_spin.setRange(0.0, (self._duration - MIN_SELECTION_MS) / 1000.0)
+                self.end_spin.setRange(MIN_SELECTION_MS / 1000.0, dur_s)
+                self.start_spin.setValue(self._start / 1000.0)
+                self.end_spin.setValue(self._end / 1000.0)
+                sel = self._end - self._start
+                half = min(sel // 2, MAX_FADE_MS)
+                for sl in (self.fade_in_slider, self.fade_out_slider):
+                    sl.setRange(0, half)
+                self.fade_in_slider.setValue(self._fade_in)
+                self.fade_out_slider.setValue(self._fade_out)
+                self._len_label.setText(self._seconds(sel))
+                self._fade_hint.setText(f"Massimo: metà della selezione ({half} ms)")
+                self.wave.set_edits(self._start, self._end, self._fade_in, self._fade_out)
+            else:
+                # length unknown: show the stored values, "—" for "not set / file end"
+                for sp, ms in ((self.start_spin, self._start), (self.end_spin, self._end or 0)):
+                    sp.setSpecialValueText("—")
+                    sp.setRange(0.0, 1e6)
+                    sp.setValue(ms / 1000.0)
+                self._len_label.setText("—")
+                self.fade_in_slider.setRange(0, max(self._fade_in, 0))
+                self.fade_out_slider.setRange(0, max(self._fade_out, 0))
+                self.fade_in_slider.setValue(self._fade_in)
+                self.fade_out_slider.setValue(self._fade_out)
+            self._fade_in_label.setText(f"{self._fade_in} ms")
+            self._fade_out_label.setText(f"{self._fade_out} ms")
+            self.gain_slider.setValue(int(round(self._gain_db * 10)))
+            self.gain_spin.setValue(self._gain_db)
+            self.gain_reset.setEnabled(self._gain_db != 0.0)
+            self.normalize_check.setChecked(self._normalize)
+            self.wave.set_gain_linear(self._display_gain())
+        finally:
+            self._syncing = False
+
+    def _seconds(self, ms: int) -> str:
+        return self.locale().toString(ms / 1000.0, "f", 3) + " s"
+
+    def _display_gain(self) -> float:
+        g = db_to_linear(self._gain_db)
+        if self._normalize and self._trim_ready():
+            peak = self.wave.peak_between(self._start, self._end)
+            if peak > 1e-6:
+                g *= db_to_linear(NORMALIZE_PEAK_DB) / peak
+        return g
+
+    def reset_to_original(self) -> None:
+        """Clears every edit in the dialog (the library changes only on Salva)."""
+        self._apply(gain=0.0, normalize=False)
+        if self._trim_ready():
+            self._fade_in = self._fade_out = 0
+            self._apply(start=0, end=self._duration, fade_in=0, fade_out=0)
+        else:
+            self._start, self._end, self._fade_in, self._fade_out = 0, None, 0, 0
+            self._sync_widgets()
+            if self._previewing:
+                self._restart_timer.start()
+
+    # ------------------------------------------------------------------ preview
+    def is_previewing(self) -> bool:
+        return self._previewing
+
+    def toggle_preview(self) -> None:
+        if self._previewing:
+            self.stop_preview()
+        else:
+            self.start_preview(self._start if self._trim_ready() else None)
+
+    def start_preview(self, orig_ms: int | None = None) -> None:
+        """Preview the edited result from `orig_ms` (original timeline; None = selection start)."""
+        if not self._can_preview or self._cleaned:
+            return
+        self._commit_fields()
+        self._restart_timer.stop()
+        start = self._start if self._trim_ready() else 0
+        offset = 0
+        if orig_ms is not None and self._trim_ready():
+            if orig_ms < self._start or orig_ms >= self._end - 1:
+                orig_ms = self._start
+            offset = max(0, orig_ms - start)
+        self._in_engine_call = True
+        try:
+            self._engine.preview(self._path, self.edits(), int(offset))
+        except Exception as exc:
+            self._in_engine_call = False
+            self._set_previewing(False)
+            self._set_status(f"Anteprima non riuscita: {exc}", "error")
+            return
+        self._in_engine_call = False
+        self._last_pos = start + offset
+        self._set_previewing(True)
+        self.wave.set_playhead(self._last_pos, True)
+
+    def stop_preview(self) -> None:
+        self._restart_timer.stop()
+        if not self._previewing:
+            return
+        self._set_previewing(False)
+        try:
+            self._engine.stop_preview()
+        except Exception:
+            pass
+        self.wave.set_playhead(self._last_pos, False)
+
+    def _restart_preview(self) -> None:
+        if self._previewing:
+            self.start_preview(self._last_pos)
+
+    def _set_previewing(self, on: bool) -> None:
+        self._previewing = on
+        self._play.set_playing(on)
+        self._update_pos_label()
+
+    def _update_pos_label(self) -> None:
+        if self._previewing and self._last_pos is not None:
+            self._pos_label.setText(f"Anteprima  {format_time(self._last_pos, 1)}")
+        else:
+            self._pos_label.setText("Anteprima")
+
+    def _on_preview_position(self, ms: int) -> None:
+        if not self._previewing:
+            return
+        self._last_pos = int(ms)
+        self.wave.set_playhead(self._last_pos, True)
+        self._update_pos_label()
+
+    def _on_preview_stopped(self) -> None:
+        if self._in_engine_call or not self._previewing:
+            return       # emitted because we replaced the running preview
+        if self._restart_timer.isActive():
+            return       # a restart is pending: keep the previewing state
+        self._set_previewing(False)
+        self.wave.set_playhead(self._last_pos, False)
+
+    def _on_preview_failed(self, message: str) -> None:
+        if self._previewing or self._in_engine_call:
+            self._set_status(f"Anteprima non riuscita: {message}", "error")
+
+    def _on_seek(self, ms: int) -> None:
+        if self._can_preview:
+            self.start_preview(ms)
+        else:
+            self._last_pos = ms
+            self.wave.set_playhead(ms, False)
+
+    def jump(self, where: str) -> None:
+        """Home/End: move the playhead to the selection start/end (restarting/stopping the preview)."""
+        if self._trim_ready():
+            target = self._start if where == "start" else self._end
+        else:
+            target = 0 if where == "start" else (self._duration or 0)
+        if where == "start" and self._previewing:
+            self.start_preview(target)
+            return
+        if where == "end" and self._previewing:
+            self.stop_preview()
+        self._last_pos = target
+        self.wave.set_playhead(target, False)
+
+    # ------------------------------------------------------------------ export
+    def _default_export_path(self) -> str:
+        safe = "".join("-" if c in '/\\:*?"<>|' else c for c in self._name).strip() or "suono"
+        return str(Path(self._path).parent / f"{safe} (modificato).mp3")
+
+    def ask_export_path(self) -> str | None:
+        """Save-as dialog (tests replace this method)."""
+        filters = [f"{label} (*.{ext})" for ext, label in EXPORT_FORMATS]
+        path, chosen = QFileDialog.getSaveFileName(self, "Esporta audio modificato",
+                                                   self._default_export_path(), ";;".join(filters))
+        if not path:
+            return None
+        ext = Path(path).suffix.lower().lstrip(".")
+        if ext not in {e for e, _ in EXPORT_FORMATS}:
+            for e, label in EXPORT_FORMATS:
+                if chosen.startswith(label):
+                    path += "." + e
+                    break
+            else:
+                path += ".mp3"
+        return path
+
+    def export(self) -> None:
+        if not self._can_export or self._exporting:
+            return
+        self._commit_fields()
+        dest = self.ask_export_path()
+        if not dest:
+            return
+        dest = os.path.abspath(dest)
+        if dest == os.path.abspath(self._path):
+            self._set_status("Scegli un file diverso dall'originale.", "error")
+            return
+        self._exporting = dest
+        self._exported = None
+        self.add_btn.hide()
+        self.export_btn.setEnabled(False)
+        self.export_btn.setText("Esportazione…")
+        self._set_status(f"Esportazione di «{Path(dest).name}» in corso…", "busy")
+        try:
+            self._engine.export_edited(self._path, self.edits(), dest)
+        except Exception as exc:
+            self._on_export_finished(dest, str(exc) or "errore sconosciuto")
+
+    def _on_export_finished(self, dest_path: str, error: str) -> None:
+        if not self._exporting or os.path.abspath(dest_path) != self._exporting:
+            return
+        self._exporting = None
+        self.export_btn.setEnabled(self._can_export)
+        self.export_btn.setText("Esporta…")
+        name = Path(dest_path).name
+        if error:
+            self._set_status(f"Esportazione non riuscita: {error}", "error")
+            return
+        self._exported = dest_path
+        self._set_status(f"Esportato «{name}»", "ok")
+        self.add_btn.show()
+
+    def _add_exported(self) -> None:
+        if not self._exported:
+            return
+        try:
+            snd = self._library.add_sound(self._exported)
+        except (ValueError, OSError) as exc:
+            self._set_status(f"Impossibile aggiungere: {exc}", "error")
+            return
+        self.add_btn.hide()
+        self._exported = None
+        self._set_status(f"«{snd.name}» aggiunto alla soundboard", "ok")
+
+    # ------------------------------------------------------------------ status line
+    def _set_status(self, text: str, level: str = "info") -> None:
+        color = {"error": theme.DANGER, "ok": theme.SUCCESS, "busy": theme.TEXT_DIM}.get(level, theme.TEXT_DIM)
+        self.status.setStyleSheet(f"color: {color}; font-size: 12px;")
+        self.status.setText(text)
+        self.status.setProperty("level", level)
+
+    def _clear_status_if_error(self) -> None:
+        if self.status.property("level") == "error" and not self._exporting:
+            self._set_status("")
+
+    def status_text(self) -> str:
+        return self.status.text()
+
+    # ------------------------------------------------------------------ save / close
+    def save(self) -> None:
+        if self._cleaned:
+            return
+        self._commit_fields()
+        try:
+            self._library.update_sound(self._id, **self.edits())
+        except KeyError:
+            self._set_status("Il suono non esiste più.", "error")
+            return
+        except ValueError as exc:
+            self._set_status(str(exc), "error")
+            return
+        self.accept()
+
+    def confirm_discard(self) -> bool:
+        """Ask before throwing away unsaved changes (tests replace this method)."""
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.NoIcon)
+        box.setWindowTitle("Modifiche non salvate")
+        box.setText("Chiudere senza salvare le modifiche?")
+        box.setInformativeText("Taglio, dissolvenze e volume torneranno come prima.")
+        discard = box.addButton("Scarta modifiche", QMessageBox.DestructiveRole)
+        discard.setObjectName("danger")
+        keep = box.addButton("Continua a modificare", QMessageBox.RejectRole)
+        box.setDefaultButton(keep)
+        box.setEscapeButton(keep)
+        box.exec()
+        return box.clickedButton() is discard
+
+    def reject(self) -> None:
+        if not self._cleaned and self.is_dirty():
+            was = self._previewing
+            if was:
+                self.stop_preview()
+            if not self.confirm_discard():
+                return
+        super().reject()
+
+    def done(self, r) -> None:
+        self._cleanup()
+        super().done(r)
+
+    def closeEvent(self, e):
+        super().closeEvent(e)      # QDialog: close -> reject() (may ask and ignore the event)
+        if e.isAccepted():
+            self._cleanup()
+
+    def hideEvent(self, e):
+        if self._previewing:
+            self.stop_preview()
+        super().hideEvent(e)
+
+    def _cleanup(self) -> None:
+        """Stop everything this dialog started; safe to call more than once."""
+        if self._cleaned:
+            return
+        self._restart_timer.stop()
+        if self._previewing:
+            self.stop_preview()
+        self._cleaned = True
+        for sig, slot in self._engine_conns:
+            try:
+                sig.disconnect(slot)
+            except (RuntimeError, TypeError):
+                pass
+        self._engine_conns = []
+        if self._loader is not None:
+            try:
+                self._loader.ready.disconnect(self._on_peaks)
+                self._loader.failed.disconnect(self._on_peaks_failed)
+            except (RuntimeError, TypeError):
+                pass
+            try:
+                self._loader.cancel()
+            except Exception:
+                pass
+
+    # ------------------------------------------------------------------ events
+    def showEvent(self, e):
+        super().showEvent(e)
+        self._play.setFocus(Qt.OtherFocusReason)   # so Space reaches the shortcut, not a field
+
+    def eventFilter(self, obj, ev):
+        # spin boxes would swallow Space as text: let it reach the play/stop shortcut
+        if ev.type() == QEvent.ShortcutOverride and ev.key() == Qt.Key_Space:
+            ev.ignore()
+            return True
+        return super().eventFilter(obj, ev)
+
+    def _sync_scroll(self) -> None:
+        w = self.wave
+        dur = w.duration()
+        vl = int(w.view_length())
+        self._scroll.blockSignals(True)
+        self._scroll.setRange(0, max(0, dur - vl))
+        self._scroll.setPageStep(max(1, vl))
+        self._scroll.setSingleStep(max(1, vl // 10))
+        self._scroll.setValue(int(round(w.view_start())))
+        self._scroll.setEnabled(w.zoom() > 1)
+        self._scroll.blockSignals(False)
+        z = w.zoom()
+        self._zoom_label.setText(f"{z}x")
+        ready = w.state() == "ready"
+        self._zoom_in.setEnabled(ready and z < ZOOM_LEVELS[-1])
+        self._zoom_out.setEnabled(ready and z > ZOOM_LEVELS[0])
