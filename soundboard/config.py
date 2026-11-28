@@ -23,7 +23,7 @@ from PySide6.QtGui import QImage, QImageReader, QKeySequence
 
 from .i18n import tr
 
-SUPPORTED_AUDIO_EXTS = {".mp3", ".wav", ".ogg", ".oga", ".opus", ".flac", ".m4a", ".aac", ".webm",
+SUPPORTED_AUDIO_EXTS = {".mp3", ".wav", ".ogg", ".oga", ".opus", ".flac", ".m4a", ".aac", ".webm", ".weba",
                         ".wma", ".aiff", ".aif", ".mka", ".ac3"}
 # Videos are accepted too: only their audio track is decoded and played.
 SUPPORTED_VIDEO_EXTS = {".mp4", ".mkv", ".mov", ".avi", ".m4v", ".flv", ".wmv", ".3gp", ".ts",

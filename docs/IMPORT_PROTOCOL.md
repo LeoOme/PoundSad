@@ -3,7 +3,8 @@
 Other programs of the same user can hand PoundSad a file that is already on disk. PoundSad adds it
 to its library, like a sound added by hand. The protocol was made for the local host of the
 [Nagare](https://github.com/ilkebabbaro/nagare) browser extension, which downloads audio and video
-from YouTube and Instagram, but any program can use it.
+from YouTube and Instagram, but any program can use it. Nagare uses it from version 1.1.0, through
+its "Invia a PoundSad" option and button.
 
 - Server: [`soundboard/import_server.py`](../soundboard/import_server.py).
 - Reference client, standard library only: [`soundboard/import_client.py`](../soundboard/import_client.py).
@@ -20,6 +21,7 @@ from YouTube and Instagram, but any program can use it.
 - [`import`](#import)
 - [Errors](#errors)
 - [When PoundSad is not running](#when-poundsad-is-not-running)
+- [Cancelling a request](#cancelling-a-request)
 - [Versioning](#versioning)
 - [Security](#security)
 
@@ -89,7 +91,7 @@ the request had a valid one.
 ```
 
 ```json
-{"v": 1, "ok": true, "op": "hello", "id": 1, "app": "PoundSad", "app_version": "0.1.0",
+{"v": 1, "ok": true, "op": "hello", "id": 1, "app": "PoundSad", "app_version": "0.2.0",
  "protocol": 1, "ops": ["hello", "import"], "modes": ["copy", "move", "link"],
  "extensions": [".3gp", ".aac", "…", ".wmv"], "max_bytes": 4294967296, "max_line": 65536}
 ```
@@ -185,6 +187,20 @@ The scope matters. Nagare's host for Flatpak browsers runs in a `nagare-host@.se
 when that unit ends, systemd stops every process left in it. A PoundSad started as a plain child
 of the host would be closed together with it.
 
+## Cancelling a request
+
+The reference client is blocking. To stop waiting for an answer, for example when the user cancels
+a send, call `client.abort()` from another thread. The blocked call then raises
+`ConnectionAbortedError` (an `OSError`) at once.
+
+- **Later requests:** every request on that client fails the same way until `close()`. That makes
+  a cancel that lands between two files of a batch stop the batch too.
+- **After `close()`:** the client connects again, and works normally.
+- **The copy already started:** PoundSad finishes it and adds the sound. Only the answer is lost.
+- **No request in progress:** called before `connect()`, `abort()` does nothing.
+
+A client written from scratch gets the same effect with `shutdown(SHUT_RDWR)` on its socket.
+
 ## Versioning
 
 - Version 1 is this document.
@@ -203,4 +219,9 @@ of the host would be closed together with it.
 - **Writes:** PoundSad writes only inside its own sound folder, through `.part` files, without
   overwriting existing files.
 - **Deletions:** a file is deleted only with `move`, and only after a successful import.
+- **Private source folders:** a client may send a file from a folder only it uses. Nagare sends a
+  hard link in `~/.cache/nagare/work/poundsad-XXXX/` (mode `0700`) and removes it right after the
+  answer, so nothing can swap the file while PoundSad copies it. PoundSad runs as the same user, so
+  it can read there. If PoundSad is ever distributed in a sandbox (Flatpak), it will need read
+  access to those folders.
 - **No network access:** `url` is never fetched.

@@ -292,6 +292,92 @@ check("CLI: exit 0 and the sound is added", r == 0 and any(s.name == "CLI" for s
 r, e = in_thread(lambda: import_client.main([os.path.join(SRC, "testo.txt")]))
 check("CLI: exit 1 when refused", r == 1, repr(r or e))
 
+# ------------------------------------------------------------------ Nagare 1.1.0, as it really sends
+# (host/nagare_host/poundsad.py): a hard link in a private 0700 work folder, removed right after the
+# answer; title-based names (clip range with "·" and "–", cut at 120 with "…"); several files one
+# after the other on one client; always copy / show=false / source "Nagare".
+import time  # noqa: E402
+
+WORK = os.path.join(TMP, "cache", "nagare", "work")
+os.makedirs(WORK)
+nag_files = [make_tone(os.path.join(SRC, "Me at the zoo [jNQXAC9IVRw] [clip 00m01s-00m05s].opus"), 700, 0.2),
+             make_tone(os.path.join(SRC, "Lungo.weba"), 720, 0.2, ("-c:a", "libopus", "-f", "webm"))]
+nag_names = ["Me at the zoo · 00m01s–00m05s", "T" * 119 + "…"]
+client = PoundSadClient()
+got = []
+for f, nm in zip(nag_files, nag_names):
+    private = tempfile.mkdtemp(prefix="poundsad-", dir=WORK)
+    link = os.path.join(private, os.path.basename(f))
+    os.link(f, link)
+    r, e = in_thread(lambda link=link, nm=nm: client.import_file(link, name=nm, mode="copy", show=False,
+                                                                 source="Nagare", timeout=300))
+    shutil.rmtree(private)                    # Nagare removes the link as soon as we answer
+    got.append((r, e))
+client.close()
+check("Nagare flow: both files on one client, names kept exactly",
+      [e for _r, e in got] == [None, None] and [r["name"] for r, _e in got] == nag_names, repr(got))
+check("Nagare flow: copies in the sound folder survive the removal of the private links",
+      all(os.path.dirname(r["path"]) == DL and os.path.isfile(r["path"]) for r, _e in got)
+      and os.path.basename(got[0][0]["path"]) == os.path.basename(nag_files[0]))
+check(".weba (WebM audio) accepted", got[1][1] is None and got[1][0]["path"].endswith(".weba"))
+check("Nagare flow: UI told 'from Nagare', window not raised",
+      imported[-1][2:] == ("Nagare", False), str(imported[-1]))
+
+# abort(): from another thread, while PoundSad copies a file
+orig_copy = ImportServer.__dict__["_copy_into"]
+
+
+def slow_copy(self, *a):
+    time.sleep(1.5)
+    return orig_copy(self, *a)
+
+
+ImportServer._copy_into = slow_copy
+slowf = make_tone(os.path.join(SRC, "lento.wav"), 740, 0.2)
+client = PoundSadClient()
+client.connect()
+timer = threading.Timer(0.3, client.abort)
+t0 = time.monotonic()
+timer.start()
+r, e = in_thread(lambda: client.import_file(slowf))
+dt = time.monotonic() - t0
+check("abort(): the blocked import raises ConnectionAbortedError right away",
+      isinstance(e, ConnectionAbortedError) and dt < 1.2, f"{e!r} after {dt:.2f}s")
+check("abort(): PoundSad still finishes the copy it started (sound added)",
+      wait_for(lambda: any(snd.name == "lento" for snd in lib.sounds), 5))
+r, e = in_thread(lambda: client.import_file(slowf))
+check("abort(): later requests on the same client fail until close()",
+      isinstance(e, ConnectionAbortedError), repr(e))
+client.close()
+ImportServer._copy_into = orig_copy
+r, e = in_thread(lambda: client.import_file(slowf))
+check("abort(): after close() the client connects again and works", e is None and r.get("id"), repr(e))
+client.close()
+fresh = PoundSadClient()
+fresh.abort()                                  # nothing in progress: a no-op
+r, e = in_thread(lambda: fresh.connect().hello())
+check("abort() before connect(): nothing to interrupt, the client works", e is None and r["ok"], repr(e))
+fresh.close()
+c3 = PoundSadClient()
+connecting = threading.Event()
+orig_connect_sock = socket.socket.connect
+
+
+def connect_then_abort(sock, addr):          # abort() lands while connect() is in progress
+    orig_connect_sock(sock, addr)
+    if addr == srv.path and not connecting.is_set():
+        connecting.set()
+        c3.abort()
+
+
+socket.socket.connect = connect_then_abort
+try:
+    r, e = in_thread(lambda: c3.connect().hello())
+finally:
+    socket.socket.connect = orig_connect_sock
+check("abort() during connect(): honoured (the request fails)", isinstance(e, ConnectionAbortedError), repr(e))
+c3.close()
+
 # ------------------------------------------------------------------ stale / live socket on start
 other = ImportServer(lib, download_dir=DL)
 check("second server on the same live socket: refuses to start", other.start() is False and srv.is_listening())

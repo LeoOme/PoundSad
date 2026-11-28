@@ -20,6 +20,10 @@ From Python::
         ...   # PoundSad is closed: keep the file where it is, tell the user
     except PoundSadError as exc:
         ...   # refused: exc.code (stable, see the protocol) and exc.message (translated)
+
+To stop waiting for an answer (the user cancelled), call ``client.abort()`` from another thread:
+the blocked call raises ``ConnectionAbortedError`` at once, and so does any later request until
+the client is closed. PoundSad still finishes a copy it has already started.
 """
 from __future__ import annotations
 
@@ -74,11 +78,15 @@ class PoundSadClient:
         self._buf = bytearray()
         self._ids = itertools.count(1)
         self._connect_timeout = connect_timeout
+        self._aborted = False
 
     # --- connection
     def connect(self) -> "PoundSadClient":
         if self._sock is not None:
+            self._raise_if_aborted()       # aborted: no more requests until close()
             return self
+        self._aborted = False
+        self._buf.clear()
         if not self.path:
             raise PoundSadNotRunning("no $XDG_RUNTIME_DIR: PoundSad's socket can't exist")
         sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -92,7 +100,25 @@ class PoundSadClient:
             sock.close()
             raise
         self._sock = sock
+        if self._aborted:                  # abort() came while connecting: honour it
+            self.abort()
         return self
+
+    def abort(self) -> None:
+        """Interrupt the request in progress; safe to call from another thread, at any time.
+
+        The socket is shut down, so a call blocked on PoundSad's answer raises
+        ``ConnectionAbortedError`` right away, and so does every later request until close() (after
+        close(), connect() opens a new connection). PoundSad keeps going with a copy it already
+        started: the sound is still added. Called before connect(), there is nothing to interrupt.
+        """
+        self._aborted = True
+        sock = self._sock
+        if sock is not None:
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass                       # not connected yet, or already closed
 
     def close(self) -> None:
         sock, self._sock = self._sock, None
@@ -119,8 +145,12 @@ class PoundSadClient:
         if len(data) > MAX_LINE:
             raise PoundSadError("bad_request", "request too long")
         assert self._sock is not None
-        self._sock.settimeout(timeout)
-        self._sock.sendall(data)
+        try:
+            self._sock.settimeout(timeout)
+            self._sock.sendall(data)
+        except OSError:
+            self._raise_if_aborted()
+            raise
         while True:
             reply = self._read_line()
             if reply.get("id") not in (rid, None):
@@ -143,13 +173,22 @@ class PoundSadClient:
                              mode=mode, show=bool(show), source=source, url=url)
         return reply.get("sound") or {}
 
+    def _raise_if_aborted(self) -> None:
+        if self._aborted:
+            raise ConnectionAbortedError("request aborted")
+
     def _read_line(self) -> dict:
         assert self._sock is not None
         while b"\n" not in self._buf:
             if len(self._buf) > MAX_LINE:
                 raise PoundSadError("bad_response", "response too long")
-            chunk = self._sock.recv(65536)
+            try:
+                chunk = self._sock.recv(65536)
+            except OSError:
+                self._raise_if_aborted()
+                raise
             if not chunk:
+                self._raise_if_aborted()
                 raise ConnectionError("PoundSad closed the connection")
             self._buf.extend(chunk)
         line, _, rest = bytes(self._buf).partition(b"\n")

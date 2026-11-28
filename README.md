@@ -183,7 +183,7 @@ Downloads go to `~/Music/soundboard` by default (your XDG music folder). You can
 
 #### Receiving files from other apps
 
-While PoundSad is running, other programs of your user can hand it files that are already on disk. They do it through a local socket in `$XDG_RUNTIME_DIR/poundsad/`. The [Nagare](https://github.com/ilkebabbaro/nagare) browser extension, which downloads audio and video from YouTube and Instagram, can use it to send a download straight into your sound board. By default the file is copied into your sound folder. The sound is then added and selected, and a notice says where it came from.
+While PoundSad is running, other programs of your user can hand it files that are already on disk. They do it through a local socket in `$XDG_RUNTIME_DIR/poundsad/`. The [Nagare](https://github.com/ilkebabbaro/nagare) browser extension, which downloads audio and video from YouTube and Instagram, uses it from version 1.1.0: turn on "Invia a PoundSad" in its popup, or use the button next to a finished download, and the file goes straight into your sound board. By default the file is copied into your sound folder. The sound is then added and selected, and a notice says where it came from.
 
 To try it from a terminal, run this in the project folder:
 
@@ -505,7 +505,7 @@ I download finiscono in `~/Musica/soundboard` (la cartella Musica XDG). Puoi cam
 
 #### Ricevere file da altre app
 
-Mentre PoundSad è aperto, altri programmi del tuo utente possono passargli file che sono già sul disco. Lo fanno tramite un socket locale in `$XDG_RUNTIME_DIR/poundsad/`. L'estensione per browser [Nagare](https://github.com/ilkebabbaro/nagare), che scarica audio e video da YouTube e Instagram, può usarlo per mandare un download direttamente nella tua soundboard. Di norma il file viene copiato nella tua cartella dei suoni. Il suono viene poi aggiunto e selezionato, e un avviso dice da dove arriva.
+Mentre PoundSad è aperto, altri programmi del tuo utente possono passargli file che sono già sul disco. Lo fanno tramite un socket locale in `$XDG_RUNTIME_DIR/poundsad/`. L'estensione per browser [Nagare](https://github.com/ilkebabbaro/nagare), che scarica audio e video da YouTube e Instagram, lo usa dalla versione 1.1.0: attiva «Invia a PoundSad» nel suo popup, oppure usa il pulsante accanto a un download finito, e il file arriva direttamente nella tua soundboard. Di norma il file viene copiato nella tua cartella dei suoni. Il suono viene poi aggiunto e selezionato, e un avviso dice da dove arriva.
 
 Per provarlo dal terminale, lancia questo nella cartella del progetto:
 
