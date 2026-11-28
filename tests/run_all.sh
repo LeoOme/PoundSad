@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Runs every test script. Tests that use the real PipeWire mic routing or KDE hotkeys refuse to
-# run (exit 2, "SKIP") while the Soundboard app is open; close it to run them all.
+# run (exit 2, "SKIP") while PoundSad is open; quit it to run them all.
 cd "$(dirname "${BASH_SOURCE[0]}")"
 rc=0
 skipped=0
-for t in check_hotkey_format test_config_hotkeys test_config_edits test_ui_clicks test_editor_ui \
+for t in check_hotkey_format test_config_hotkeys test_config_edits test_ui_clicks test_editor_ui test_language_card test_i18n \
          test_tray_autostart test_waveform test_engine_edits test_router_instances test_video \
          test_audio_integration test_hotkeys_e2e; do
     out=$(timeout 300 python3 "$t.py" 2>&1)
@@ -18,5 +18,5 @@ for t in check_hotkey_format test_config_hotkeys test_config_edits test_ui_click
         rc=1
     fi
 done
-[ $skipped -eq 1 ] && echo "Alcuni test sono stati saltati: chiudi la Soundboard e rilancia per eseguirli tutti."
+[ $skipped -eq 1 ] && echo "Some tests were skipped: quit PoundSad (tray menu → Quit) and run again to execute them all."
 exit $rc

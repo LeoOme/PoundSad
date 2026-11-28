@@ -22,6 +22,7 @@ from PySide6.QtCore import QObject, QTimer, QUrl, Signal
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
 
 from . import config
+from .i18n import tr
 
 MAX_BYTES = 100 * 1024 * 1024
 TIMEOUT_MS = 60_000          # no data for this long -> abort
@@ -55,12 +56,17 @@ _SHORT_EXT_RE = re.compile(r"\.[A-Za-z0-9]{1,5}$")
 _REDIRECT_CODES = (301, 302, 303, 307, 308)
 _CD_PARAM_RE = re.compile(r'(?:^|;)\s*([A-Za-z0-9_*.!#$&+^`|~-]+)\s*=\s*("(?:[^"\\]|\\.)*"|[^;]*)')
 
-_HTTP_REASONS = {
-    400: "richiesta non valida", 401: "accesso richiesto", 403: "accesso negato",
-    404: "file non trovato", 410: "file non più disponibile", 429: "troppe richieste, riprova più tardi",
-    500: "errore del server", 502: "errore del server", 503: "servizio non disponibile",
-    504: "il server non risponde",
-}
+def _http_reason(status: int) -> str:
+    """Short translated explanation of an HTTP error status ("" if none)."""
+    reasons = {
+        400: tr("bad request"), 401: tr("authentication required"), 403: tr("access denied"),
+        404: tr("file not found"), 410: tr("file no longer available"),
+        429: tr("too many requests, try again later"),
+        503: tr("service unavailable"), 504: tr("the server isn't responding"),
+    }
+    if status in reasons:
+        return reasons[status]
+    return tr("server error") if status >= 500 else ""
 
 
 # --- URI parsing ------------------------------------------------------------------
@@ -201,11 +207,12 @@ def choose_filename(candidates: list[str | None], content_type: str | None) -> s
     ext = media_ext_for_content_type(content_type)
     if ext is None:
         return None
-    base = clean[0] if clean else "suono"
+    fallback = tr("sound")   # file name when the link gives none
+    base = clean[0] if clean else fallback
     stem, old_ext = os.path.splitext(base)
     if not old_ext:
         stem = base
-    stem = _truncate(stem, MAX_NAME_CHARS - len(ext)) or "suono"
+    stem = _truncate(stem, MAX_NAME_CHARS - len(ext)) or fallback
     return stem + ext
 
 
@@ -264,7 +271,7 @@ class WebImporter(QObject):
 
     started = Signal(str)          # display name
     finished = Signal(str, str)    # sound id, sound name
-    failed = Signal(str)           # Italian message
+    failed = Signal(str)           # translated message
 
     def __init__(self, library, parent=None, *, max_bytes: int = MAX_BYTES,
                  timeout_ms: int = TIMEOUT_MS, max_concurrent: int = MAX_CONCURRENT):
@@ -285,12 +292,13 @@ class WebImporter(QObject):
         if target is None:
             shown = (url or "").strip()
             shown = shown if len(shown) <= 80 else shown[:77] + "…"
-            self.failed.emit(f"Link non valido o non supportato: {shown or '(vuoto)'}\n"
-                             "Sono accettati solo link soundpad:// e http(s) a file audio.")
+            self.failed.emit(tr("Invalid or unsupported link: {link}\n"
+                                "Only soundpad:// links and http(s) links to audio files are accepted.",
+                                link=shown or tr("(empty)")))
             return False
         origin = QUrl(target, QUrl.ParsingMode.TolerantMode)
         if not origin.isValid() or origin.scheme().lower() not in ("http", "https"):
-            self.failed.emit("Link non valido o non supportato.")
+            self.failed.emit(tr("Invalid or unsupported link."))
             return False
         job = _Job(origin=origin, display=_display_from_url(origin))
         self.started.emit(job.display)
@@ -340,7 +348,8 @@ class WebImporter(QObject):
         except Exception as exc:  # pragma: no cover - defensive
             import traceback
             traceback.print_exc()
-            self._finish(job, f"«{job.display}»: download non riuscito (errore interno: {exc}).")
+            self._finish(job, tr("«{name}»: download failed (internal error: {error}).",
+                                  name=job.display, error=exc))
             if job.reply is None:
                 reply.deleteLater()
 
@@ -356,8 +365,7 @@ class WebImporter(QObject):
         if job.done:
             return
         job.timed_out = True
-        self._finish(job, f"«{job.display}»: download non riuscito, tempo scaduto "
-                          f"(nessuna risposta per {self.timeout_ms // 1000} s).")
+        self._finish(job, self._timeout_message(job))
 
     def _on_meta(self, job: _Job, reply: QNetworkReply) -> None:
         if job.done or reply is not job.reply:
@@ -383,17 +391,21 @@ class WebImporter(QObject):
         ctype = bytes(reply.rawHeader("Content-Type")).decode("latin-1").strip()
         mime = ctype.split(";", 1)[0].strip().lower()
         if mime.startswith("text/") or mime in _NON_MEDIA_TYPES:
-            self._finish(job, f"«{job.display}»: il link non punta a un file audio "
-                              f"(il sito ha risposto con una pagina web, {mime}).")
+            self._finish(job, tr("«{name}»: the link doesn't point to an audio file "
+                                  "(the site answered with a web page, {mime}).",
+                                  name=job.display, mime=mime))
             return False
         candidates = [filename_from_content_disposition(bytes(reply.rawHeader("Content-Disposition")))]
         candidates += list(reversed(job.names))
         candidates += [filename_from_url(job.origin), filename_from_url(job.url)]
         filename = choose_filename(candidates, ctype)
         if filename is None:
-            self._finish(job, f"«{job.display}»: formato non supportato"
-                              f"{f' ({mime})' if mime else ''}. Il link deve puntare a un file "
-                              "audio o video.")
+            if mime:
+                self._finish(job, tr("«{name}»: unsupported format ({mime}). The link must point "
+                                     "to an audio or video file.", name=job.display, mime=mime))
+            else:
+                self._finish(job, tr("«{name}»: unsupported format. The link must point to an "
+                                     "audio or video file.", name=job.display))
             return False
         directory = config.effective_download_dir(self.library.settings)
         try:
@@ -407,9 +419,10 @@ class WebImporter(QObject):
                 job.target, job.part = target, _part_of(target)
                 break
             else:
-                raise OSError("nessun nome di file disponibile")
+                raise OSError(tr("no free file name available"))
         except OSError as exc:
-            self._finish(job, f"Impossibile salvare il file in {directory}: {exc.strerror or exc}")
+            self._finish(job, tr("Couldn't save the file in {folder}: {error}",
+                                  folder=directory, error=exc.strerror or exc))
             return False
         return True
 
@@ -435,10 +448,15 @@ class WebImporter(QObject):
         try:
             job.fh.write(data)
         except OSError as exc:
-            self._finish(job, f"Impossibile scrivere il file: {exc.strerror or exc}")
+            self._finish(job, tr("Couldn't write the file: {error}", error=exc.strerror or exc))
 
     def _too_large(self, job: _Job) -> str:
-        return f"«{job.display}»: file troppo grande (oltre {_fmt_limit(self.max_bytes)})."
+        return tr("«{name}»: file too large (over {limit}).", name=job.display,
+                  limit=_fmt_limit(self.max_bytes))
+
+    def _timeout_message(self, job: _Job) -> str:
+        return tr("«{name}»: download failed, timed out (no response for {seconds} s).",
+                  name=job.display, seconds=self.timeout_ms // 1000)
 
     def _on_finished(self, job: _Job, reply: QNetworkReply) -> None:
         if reply is not job.reply or job.done:
@@ -455,10 +473,10 @@ class WebImporter(QObject):
             reply.deleteLater()
             job.hops += 1
             if not loc:
-                self._finish(job, f"«{job.display}»: reindirizzamento senza destinazione.")
+                self._finish(job, tr("«{name}»: redirect without a destination.", name=job.display))
                 return
             if job.hops > MAX_REDIRECTS:
-                self._finish(job, f"«{job.display}»: troppi reindirizzamenti.")
+                self._finish(job, tr("«{name}»: too many redirects.", name=job.display))
                 return
             if loc.lower().startswith("soundpad:"):
                 inner = parse_soundpad_uri(loc)
@@ -466,8 +484,8 @@ class WebImporter(QObject):
             else:
                 nxt = job.url.resolved(QUrl(loc, QUrl.ParsingMode.TolerantMode))
             if not nxt.isValid() or nxt.scheme().lower() not in ("http", "https"):
-                self._finish(job, f"«{job.display}»: reindirizzamento non consentito "
-                                  "(sono ammessi solo link http/https).")
+                self._finish(job, tr("«{name}»: redirect not allowed (only http/https links "
+                                      "are accepted).", name=job.display))
                 return
             self._request(job, nxt)
             return
@@ -482,19 +500,28 @@ class WebImporter(QObject):
             return
 
         if status >= 400:
-            reason = _HTTP_REASONS.get(status) or ("errore del server" if status >= 500 else "")
-            self._finish(job, f"«{job.display}»: download non riuscito, il server ha risposto "
-                              f"{status}{f' ({reason})' if reason else ''}.")
+            reason = _http_reason(status)
+            if reason:
+                msg = tr("«{name}»: download failed, the server answered {status} ({reason}).",
+                         name=job.display, status=status, reason=reason)
+            else:
+                msg = tr("«{name}»: download failed, the server answered {status}.",
+                         name=job.display, status=status)
+            self._finish(job, msg)
             reply.deleteLater()
             return
         if err != QNetworkReply.NetworkError.NoError:
-            msg = (f"tempo scaduto (nessuna risposta per {self.timeout_ms // 1000} s)" if job.timed_out
-                   else f"errore di rete ({reply.errorString()})")
-            self._finish(job, f"«{job.display}»: download non riuscito, {msg}.")
+            if job.timed_out:
+                msg = self._timeout_message(job)
+            else:
+                msg = tr("«{name}»: download failed, network error ({error}).",
+                         name=job.display, error=reply.errorString())
+            self._finish(job, msg)
             reply.deleteLater()
             return
         if not (200 <= status < 300):
-            self._finish(job, f"«{job.display}»: risposta inattesa dal server ({status or 'nessuno stato'}).")
+            self._finish(job, tr("«{name}»: unexpected response from the server ({status}).",
+                                  name=job.display, status=status or tr("no status")))
             reply.deleteLater()
             return
 
@@ -506,7 +533,7 @@ class WebImporter(QObject):
         if job.done:
             return
         if job.received == 0:
-            self._finish(job, f"«{job.display}»: il file scaricato è vuoto.")
+            self._finish(job, tr("«{name}»: the downloaded file is empty.", name=job.display))
             return
         self._finish(job, None)
 
@@ -543,7 +570,7 @@ class WebImporter(QObject):
             final = self._commit(job)
         except OSError as exc:
             self._remove(job.part)
-            self.failed.emit(f"Impossibile salvare il file: {exc.strerror or exc}")
+            self.failed.emit(tr("Couldn't save the file: {error}", error=exc.strerror or exc))
             QTimer.singleShot(0, self._pump)
             return
         name = final.stem
@@ -551,7 +578,8 @@ class WebImporter(QObject):
             sound = self.library.add_sound(str(final), name=name)
         except (ValueError, OSError) as exc:
             self._remove(final)
-            self.failed.emit(f"«{name}»: impossibile aggiungerlo alla libreria ({exc}).")
+            self.failed.emit(tr("«{name}»: couldn't add it to the library ({error}).",
+                                name=name, error=exc))
         else:
             self.finished.emit(sound.id, sound.name)
         QTimer.singleShot(0, self._pump)
@@ -575,7 +603,7 @@ class WebImporter(QObject):
                 return target
             os.unlink(job.part)
             return target
-        raise OSError("nessun nome di file disponibile")
+        raise OSError(tr("no free file name available"))
 
     @staticmethod
     def _remove(path: Path | None) -> None:

@@ -111,7 +111,7 @@ def build_library(tmpdir: str, n: int = 6):
 # --- Audio editor (step 3): preview/export API and waveform loader -----------------------
 
 class FakeEditEngine(FakeEngine):
-    """FakeEngine + the preview/export API of CONTRACT.md step 3. Records every call; never plays."""
+    """FakeEngine + the engine's preview/export API (docs/ARCHITECTURE.md). Records every call; never plays."""
 
     preview_position = Signal(int)
     preview_stopped = Signal()

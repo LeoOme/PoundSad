@@ -43,8 +43,12 @@ from PySide6.QtDBus import (QDBus, QDBusConnection, QDBusInterface, QDBusMessage
                             QDBusServiceWatcher)
 from PySide6.QtGui import QKeySequence
 
+from . import APP_NAME
+from .i18n import tr
+
 COMPONENT = os.environ.get("SOUNDBOARD_HOTKEY_COMPONENT", "").strip() or "soundboard"
-COMPONENT_FRIENDLY = "Soundboard"
+# Name shown in System Settings > Shortcuts. The component id (COMPONENT) never changes.
+COMPONENT_FRIENDLY = APP_NAME
 
 SERVICE = "org.kde.kglobalaccel"
 _PATH = "/kglobalaccel"
@@ -83,7 +87,7 @@ class HotkeyController(QObject):
     """Keeps KGlobalAccel in sync with the Library; dispatches presses to the engine."""
 
     status_changed = Signal()          # availability / failed bindings changed
-    error = Signal(str)                # Italian
+    error = Signal(str)                # translated
 
     def __init__(self, library, engine, parent=None, *, service: str | None = None,
                  component: str | None = None):
@@ -150,7 +154,7 @@ class HotkeyController(QObject):
         return dict(self._failed)
 
     def system_conflict(self, hotkey: str) -> str | None:
-        """Italian description of ANOTHER app / KDE action using ``hotkey`` (ours ignored)."""
+        """Description (translated) of ANOTHER app / KDE action using ``hotkey`` (ours ignored)."""
         if not self.is_available():
             return None
         try:
@@ -165,7 +169,7 @@ class HotkeyController(QObject):
                 # Nobody owns it exactly; KDE may still refuse it (shadowing a sequence).
                 if self._key_available(key):
                     return None
-                return self._foreign_owner_via_gdbus(key) or "un'altra scorciatoia di sistema"
+                return self._foreign_owner_via_gdbus(key) or tr("another system shortcut")
             # We own it: is there someone else too (an app that bypassed the check)?
             return self._foreign_owner_via_gdbus(key)
         except Exception:
@@ -339,7 +343,7 @@ class HotkeyController(QObject):
             self._available = True
         except Exception as exc:
             if not initial:
-                print(f"soundboard: scorciatoie globali non disponibili: {exc}")
+                print(f"soundboard: global shortcuts not available: {exc}")
         if self._available:
             self._connect_signals()
             self._applied.clear()
@@ -363,7 +367,7 @@ class HotkeyController(QObject):
                               SLOT("_on_foreign_change(QDBusMessage)"))
         self._signals_connected = bool(ok)
         if not ok:
-            print("soundboard: impossibile ricevere le scorciatoie globali (D-Bus)")
+            print("soundboard: cannot receive global shortcut signals (D-Bus)")
 
     def _disconnect_signals(self) -> None:
         if not self._signals_connected:
@@ -427,16 +431,17 @@ class HotkeyController(QObject):
         return [self._component, action, COMPONENT_FRIENDLY, friendly]
 
     def _desired(self) -> dict[str, tuple[str, str]]:
-        """action -> (hotkey, friendly name) from the Library."""
+        """action -> (hotkey, friendly name) from the Library. Friendly names are translated
+        here (sync time): after a language change KDE shows the new names on the next start."""
         want: dict[str, tuple[str, str]] = {}
         for s in self._library.sounds:
             if s.hotkey_play:
-                want[f"play/{s.id}"] = (s.hotkey_play, f"Riproduci: {s.name}")
+                want[f"play/{s.id}"] = (s.hotkey_play, tr("Play: {name}", name=s.name))
             if s.hotkey_stop:
-                want[f"stop/{s.id}"] = (s.hotkey_stop, f"Ferma: {s.name}")
+                want[f"stop/{s.id}"] = (s.hotkey_stop, tr("Stop: {name}", name=s.name))
         hk = self._library.settings.hotkey_stop_all
         if hk:
-            want[STOP_ALL] = (hk, "Ferma tutti i suoni")
+            want[STOP_ALL] = (hk, tr("Stop all sounds"))
         return want
 
     @Slot()
@@ -500,23 +505,23 @@ class HotkeyController(QObject):
             self._set_shortcut(aid, [], _NO_AUTOLOADING)
             reason = None
             if not key:
-                reason = "Scorciatoia non valida"
+                reason = tr("Invalid shortcut")
             elif not self._key_available(key):
-                owner = self.system_conflict(hk) or "un'altra applicazione o azione di KDE"
-                reason = f"Già usata da {owner}"
+                owner = self.system_conflict(hk) or tr("another application or KDE action")
+                reason = tr("Already used by {owner}", owner=owner)
             else:
                 flags = _NO_AUTOLOADING | (_SET_PRESENT if enabled else 0)
                 got = self._set_shortcut(aid, [key], flags)
                 if got is None:
-                    reason = "KDE non ha risposto"
+                    reason = tr("KDE didn't respond")
                 elif key not in got:
-                    reason = "Rifiutata da KDE"
+                    reason = tr("Rejected by KDE")
                 else:
                     owner = self._call("action", [key])
                     owner = owner[0] if owner else []
                     if owner and owner[0] != self._component:   # lost a race: give it back
                         self._set_shortcut(aid, [], _NO_AUTOLOADING)
-                        reason = f"Già usata da {_describe(owner)}"
+                        reason = tr("Already used by {owner}", owner=_describe(owner))
             if reason is None:
                 self._applied[action] = (hk, friendly, enabled)
                 if not enabled:
@@ -527,8 +532,9 @@ class HotkeyController(QObject):
                 self._failed[action] = reason
                 self._failed_key[action] = (hk, enabled)
                 if before_failed.get(action) != reason:
-                    new_errors.append(f"Scorciatoia {hk} per «{_label(friendly)}» non "
-                                      f"attivata: {reason[0].lower()}{reason[1:]}")
+                    new_errors.append(tr("Shortcut {key} for «{name}» not activated: {reason}",
+                                         key=hk, name=_label(friendly),
+                                         reason=reason[0].lower() + reason[1:]))
 
         # 3) enabled -> disabled for unchanged bindings
         for action, (hk, friendly, was_enabled) in list(self._applied.items()):
@@ -609,14 +615,13 @@ class HotkeyController(QObject):
                     return
                 self._library.update_sound(sid, **{f"hotkey_{kind}": new})
         except ValueError as exc:
-            self.error.emit(f"Scorciatoia cambiata nelle Impostazioni di sistema non "
-                            f"applicata: {exc}")
+            self.error.emit(tr("Shortcut changed in System Settings not applied: {error}", error=exc))
             self._applied.pop(action, None)      # put ours back
             self._schedule_sync()
 
 
 def _describe(owner: list) -> str:
-    """"<Componente>: <azione>" from [compUnique, actionUnique, compFriendly, actionFriendly]."""
+    """"<Component>: <action>" from [compUnique, actionUnique, compFriendly, actionFriendly]."""
     comp = (owner[2] if len(owner) > 2 and owner[2] else owner[0]) or "?"
     act = (owner[3] if len(owner) > 3 and owner[3] else owner[1]) or "?"
     return f"{comp}: {act}"

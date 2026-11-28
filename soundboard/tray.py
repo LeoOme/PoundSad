@@ -10,12 +10,18 @@ from PySide6.QtCore import QEvent, QObject, QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QColor, QIcon, QLinearGradient, QPainter, QPixmap
 from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
+from . import APP_NAME
+from .i18n import tr
 from .ui import theme
 
-CLOSE_NOTICE = ("La Soundboard resta attiva nell'area di notifica: le scorciatoie continuano a "
-                "funzionare. Per chiuderla usa Esci dal menu dell'icona.")
 TRAY_WAIT_MS = 15_000      # --minimized at login: how long to wait for the panel's tray to appear
 TRAY_POLL_MS = 500
+
+
+def close_notice() -> str:
+    """One-time notification shown the first time closing the window keeps the app running."""
+    return tr("{app} keeps running in the notification area: shortcuts keep working. "
+              "To quit it, use Quit in the icon menu.", app=APP_NAME)
 
 
 def system_tray_available() -> bool:
@@ -89,12 +95,12 @@ class TrayController(QObject):
 
         self.menu = QMenu()
         self.menu.setObjectName("trayMenu")
-        self.act_toggle = QAction("Mostra Soundboard", self.menu)
-        self.act_stop = QAction("Ferma tutto", self.menu)
-        self.act_monitor = QAction("Ascoltami", self.menu, checkable=True)
-        self.act_mic = QAction("Suona nel microfono", self.menu, checkable=True)
-        self.act_hotkeys = QAction("Scorciatoie attive", self.menu, checkable=True)
-        self.act_quit = QAction("Esci", self.menu)
+        self.act_toggle = QAction(tr("Show {app}", app=APP_NAME), self.menu)
+        self.act_stop = QAction(tr("Stop all"), self.menu)
+        self.act_monitor = QAction(tr("Hear myself"), self.menu, checkable=True)
+        self.act_mic = QAction(tr("Play into microphone"), self.menu, checkable=True)
+        self.act_hotkeys = QAction(tr("Shortcuts on"), self.menu, checkable=True)
+        self.act_quit = QAction(tr("Quit"), self.menu)
         for a in (self.act_toggle, self.act_stop):
             self.menu.addAction(a)
         self.menu.addSeparator()
@@ -227,7 +233,7 @@ class TrayController(QObject):
                     self.library.update_settings(tray_notice_shown=True)
                 except Exception:
                     pass
-                self.notify(CLOSE_NOTICE)
+                self.notify(close_notice())
             return True
         if self.is_available():
             # quitOnLastWindowClosed is off while the tray exists: quit explicitly
@@ -236,7 +242,7 @@ class TrayController(QObject):
 
     def notify(self, text: str) -> None:
         if self.icon is not None:
-            self.icon.showMessage("Soundboard", text, self.icon.icon(), 10_000)
+            self.icon.showMessage(APP_NAME, text, self.icon.icon(), 10_000)
         self.notified.emit(text)
 
     def quit(self) -> None:
@@ -270,27 +276,27 @@ class TrayController(QObject):
     def status_lines(self) -> list[str]:
         s = self.library.settings
         if not s.mic_enabled:
-            mic = "Microfono: disattivato"
+            mic = tr("Microphone: off")
         elif not s.mic_source:
-            mic = "Microfono: scegli una sorgente"
+            mic = tr("Microphone: choose a source")
         else:
-            text = "attivo"
+            text = tr("active")
             if self._controller is not None:
                 try:
                     text = self._controller.mic_status()[0]
                     text = text[:1].lower() + text[1:]
                 except Exception:
                     pass
-            mic = f"Microfono: {text}"
-        keys = "Scorciatoie: attive" if s.hotkeys_enabled else "Scorciatoie: disattivate"
+            mic = tr("Microphone: {status}", status=text)
+        keys = tr("Shortcuts: on") if s.hotkeys_enabled else tr("Shortcuts: off")
         return [mic, keys]
 
     def tooltip(self) -> str:
-        return "Soundboard\n" + "\n".join(self.status_lines())
+        return APP_NAME + "\n" + "\n".join(self.status_lines())
 
     def sync(self) -> None:
         s = self.library.settings
-        self.act_toggle.setText("Nascondi" if self.window_shown() else "Mostra Soundboard")
+        self.act_toggle.setText(tr("Hide") if self.window_shown() else tr("Show {app}", app=APP_NAME))
         for act, value in ((self.act_monitor, s.monitor_enabled), (self.act_mic, s.mic_enabled),
                            (self.act_hotkeys, s.hotkeys_enabled)):
             if act.isChecked() != bool(value):

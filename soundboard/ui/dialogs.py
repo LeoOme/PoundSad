@@ -1,4 +1,4 @@
-"""File pickers, confirmation and the "Modifica suono" dialog."""
+"""File pickers, confirmation and the "Edit sound" dialog."""
 from __future__ import annotations
 
 import os
@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
 )
 
 from ..config import SUPPORTED_IMAGE_EXTS, SUPPORTED_MEDIA_EXTS
+from ..i18n import tr
 from . import theme
 from .icons import image_preview, symbol_icon
 from .widgets import VolumeSlider
@@ -29,13 +30,13 @@ _last_dirs: dict[str, str] = {}
 
 def _filter(label: str, exts) -> str:
     pats = " ".join(f"*{e}" for e in sorted(exts))
-    return f"{label} ({pats});;Tutti i file (*)"
+    return f"{label} ({pats});;{tr('All files')} (*)"
 
 
 def choose_audio_files(parent: QWidget | None) -> list[str]:
     files, _ = QFileDialog.getOpenFileNames(
-        parent, "Aggiungi suoni", _last_dirs.get("audio", os.path.expanduser("~")),
-        _filter("File audio e video", SUPPORTED_MEDIA_EXTS))
+        parent, tr("Add sounds"), _last_dirs.get("audio", os.path.expanduser("~")),
+        _filter(tr("Audio and video files"), SUPPORTED_MEDIA_EXTS))
     if files:
         _last_dirs["audio"] = str(Path(files[0]).parent)
     return files
@@ -43,8 +44,8 @@ def choose_audio_files(parent: QWidget | None) -> list[str]:
 
 def choose_audio_file(parent: QWidget | None, current: str = "") -> str | None:
     start = str(Path(current).parent) if current else _last_dirs.get("audio", os.path.expanduser("~"))
-    path, _ = QFileDialog.getOpenFileName(parent, "Scegli il file audio o video", start,
-                                          _filter("File audio e video", SUPPORTED_MEDIA_EXTS))
+    path, _ = QFileDialog.getOpenFileName(parent, tr("Choose the audio or video file"), start,
+                                          _filter(tr("Audio and video files"), SUPPORTED_MEDIA_EXTS))
     if path:
         _last_dirs["audio"] = str(Path(path).parent)
     return path or None
@@ -52,8 +53,8 @@ def choose_audio_file(parent: QWidget | None, current: str = "") -> str | None:
 
 def choose_image(parent: QWidget | None) -> str | None:
     path, _ = QFileDialog.getOpenFileName(
-        parent, "Scegli un'immagine", _last_dirs.get("image", os.path.expanduser("~")),
-        _filter("Immagini", SUPPORTED_IMAGE_EXTS))
+        parent, tr("Choose an image"), _last_dirs.get("image", os.path.expanduser("~")),
+        _filter(tr("Images"), SUPPORTED_IMAGE_EXTS))
     if path:
         _last_dirs["image"] = str(Path(path).parent)
     return path or None
@@ -62,12 +63,13 @@ def choose_image(parent: QWidget | None) -> str | None:
 def confirm_delete(parent: QWidget | None, name: str) -> bool:
     box = QMessageBox(parent)
     box.setIcon(QMessageBox.NoIcon)
-    box.setWindowTitle("Elimina suono")
-    box.setText(f"Eliminare «{name}»?")
-    box.setInformativeText("Il suono verrà tolto dalla soundboard. Il file sul disco non viene cancellato.")
-    delete = box.addButton("Elimina", QMessageBox.DestructiveRole)
+    box.setWindowTitle(tr("Delete sound"))
+    box.setText(tr("Delete “{name}”?", name=name))
+    box.setInformativeText(tr("The sound will be removed from your soundboard. "
+                              "The file on disk is not deleted."))
+    delete = box.addButton(tr("Delete"), QMessageBox.DestructiveRole)
     delete.setObjectName("danger")
-    cancel = box.addButton("Annulla", QMessageBox.RejectRole)
+    cancel = box.addButton(tr("Cancel"), QMessageBox.RejectRole)
     box.setDefaultButton(cancel)
     box.setEscapeButton(cancel)
     box.exec()
@@ -75,8 +77,8 @@ def confirm_delete(parent: QWidget | None, name: str) -> bool:
 
 
 class EditSoundDialog(QDialog):
-    """Name, file path, icon and per-sound volume. The volume applies live (Prova uses it);
-    Annulla restores the original volume."""
+    """Name, file path, icon and per-sound volume. The volume applies live (Preview uses it);
+    Cancel restores the original volume."""
 
     ICON = 96
 
@@ -89,7 +91,7 @@ class EditSoundDialog(QDialog):
         self._orig_volume = s.volume
         self._icon_path = s.icon          # path currently shown
         self._icon_changed = False
-        self.setWindowTitle("Modifica suono")
+        self.setWindowTitle(tr("Edit sound"))
         self.setModal(True)
         self.setMinimumWidth(500)
 
@@ -106,9 +108,9 @@ class EditSoundDialog(QDialog):
         icon_col.addWidget(self._preview, 0, Qt.AlignHCenter)
         btns = QHBoxLayout()
         btns.setSpacing(4)
-        self._choose_icon = QPushButton("Scegli…")
+        self._choose_icon = QPushButton(tr("Choose…"))
         self._choose_icon.setObjectName("link")
-        self._remove_icon = QPushButton("Rimuovi")
+        self._remove_icon = QPushButton(tr("Remove"))
         self._remove_icon.setObjectName("link")
         btns.addWidget(self._choose_icon)
         btns.addWidget(self._remove_icon)
@@ -119,14 +121,14 @@ class EditSoundDialog(QDialog):
         form = QGridLayout()
         form.setHorizontalSpacing(10)
         form.setVerticalSpacing(6)
-        name_lbl = QLabel("Nome")
+        name_lbl = QLabel(tr("Name"))
         name_lbl.setObjectName("caption")
         self._name = QLineEdit(s.name)
-        self._name.setPlaceholderText("Nome del suono")
-        path_lbl = QLabel("File")
+        self._name.setPlaceholderText(tr("Sound name"))
+        path_lbl = QLabel(tr("File"))
         path_lbl.setObjectName("caption")
         self._path = QLineEdit(s.path)
-        self._browse = QPushButton("Sfoglia…")
+        self._browse = QPushButton(tr("Browse…"))
         self._path_warn = QLabel("")
         self._path_warn.setStyleSheet(f"color: {theme.WARNING}; font-size: 12px;")
         form.addWidget(name_lbl, 0, 0, 1, 2)
@@ -139,7 +141,7 @@ class EditSoundDialog(QDialog):
         top.addLayout(form, 1)
         root.addLayout(top)
 
-        vol_lbl = QLabel("Volume del suono")
+        vol_lbl = QLabel(tr("Sound volume"))
         vol_lbl.setObjectName("caption")
         root.addWidget(vol_lbl)
         vol = QHBoxLayout()
@@ -152,7 +154,7 @@ class EditSoundDialog(QDialog):
         self._spin.setFixedWidth(54)
         self._spin.setButtonSymbols(QSpinBox.NoButtons)
         self._spin.setAlignment(Qt.AlignCenter)
-        self._test = QPushButton("Prova")
+        self._test = QPushButton(tr("Preview"))
         self._test.setIconSize(QSize(16, 16))
         vol.addWidget(self._slider, 1)
         vol.addWidget(self._spin)
@@ -162,8 +164,8 @@ class EditSoundDialog(QDialog):
         root.addStretch(1)
         bottom = QHBoxLayout()
         bottom.addStretch(1)
-        self._cancel = QPushButton("Annulla")
-        self._ok = QPushButton("Salva")
+        self._cancel = QPushButton(tr("Cancel"))
+        self._ok = QPushButton(tr("Save"))
         self._ok.setObjectName("primary")
         self._ok.setDefault(True)
         bottom.addWidget(self._cancel)
@@ -199,9 +201,9 @@ class EditSoundDialog(QDialog):
         path = self._path.text().strip()
         msg = ""
         if not path or not os.path.isfile(path):
-            msg = "File non trovato"
+            msg = tr("File not found")
         elif Path(path).suffix.lower() not in SUPPORTED_MEDIA_EXTS:
-            msg = "Formato non supportato"
+            msg = tr("Unsupported format")
         self._path_warn.setText(msg)
         self._ok.setEnabled(bool(self._name.text().strip()) and not msg)
 
@@ -211,7 +213,7 @@ class EditSoundDialog(QDialog):
             playing = self._engine.is_playing(self._id)
         except Exception:
             pass
-        self._test.setText("Ferma" if playing else "Prova")
+        self._test.setText(tr("Stop") if playing else tr("Preview"))
         self._test.setIcon(symbol_icon("stop" if playing else "play", theme.TEXT))
 
     # --- slots

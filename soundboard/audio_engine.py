@@ -93,6 +93,7 @@ import traceback  # noqa: E402
 from array import array  # noqa: E402
 from collections import OrderedDict, deque  # noqa: E402
 
+from .i18n import tr  # noqa: E402
 from .config import (EDIT_FIELDS, NORMALIZE_PEAK_DB, SUPPORTED_VIDEO_EXTS,  # noqa: E402
                      _edit_value)
 from PySide6.QtCore import (QByteArray, QBuffer, QCoreApplication, QEvent, QIODevice,  # noqa: E402
@@ -154,7 +155,7 @@ _EDIT_DEFAULTS = {"trim_start_ms": 0, "trim_end_ms": None, "fade_in_ms": 0, "fad
 
 def normalize_edits(edits) -> dict:
     """Validated copy of an edits dict (EDIT_FIELDS; missing keys = no edit). Raises ValueError
-    (Italian) for bad values, like ``Library.update_sound`` does."""
+    (translated message) for bad values, like ``Library.update_sound`` does."""
     out = dict(_EDIT_DEFAULTS)
     if edits:
         for key, value in dict(edits).items():
@@ -162,7 +163,7 @@ def normalize_edits(edits) -> dict:
                 continue                     # tolerate extra keys
             out[key] = _edit_value(key, value, _EDIT_DEFAULTS[key])
     if out["trim_end_ms"] is not None and out["trim_end_ms"] - out["trim_start_ms"] < 50:
-        raise ValueError("La parte da tenere deve durare almeno 50 ms")
+        raise ValueError(tr("The part to keep must be at least 50 ms long"))
     return out
 
 
@@ -308,7 +309,7 @@ class _DecodeJob(QObject):
     def start(self) -> None:
         self._timeout.start(DECODE_TIMEOUT_MS)
         if not os.path.isfile(self.path):
-            self._finish(None, f"File audio non trovato: {self.path}")
+            self._finish(None, tr("Audio file not found: {path}", path=self.path))
             return
         self._start_qt()
 
@@ -347,10 +348,10 @@ class _DecodeJob(QObject):
                     return
                 self._chunks.append(bytes(buf.constData()))
                 if self._chunks.size() > MAX_SOUND_BYTES:
-                    self._finish(None, "Il suono è troppo lungo (massimo 15 minuti)")
+                    self._finish(None, tr("The sound is too long (max 15 minutes)"))
                     return
         except Exception as exc:  # never let exceptions escape into Qt
-            self._finish(None, f"Errore di decodifica: {exc}")
+            self._finish(None, tr("Decoding error: {error}", error=exc))
 
     def _on_qt_finished(self) -> None:
         if self._finished or self._decoder is None:
@@ -367,7 +368,7 @@ class _DecodeJob(QObject):
         if self._finished or self._decoder is None:
             return
         if not os.path.isfile(self.path):
-            self._finish(None, f"File audio non trovato: {self.path}")
+            self._finish(None, tr("Audio file not found: {path}", path=self.path))
             return
         self._fallback_ffmpeg()
 
@@ -393,7 +394,7 @@ class _DecodeJob(QObject):
             return
         self._chunks.append(self._proc.readAllStandardOutput())
         if self._chunks.size() > MAX_SOUND_BYTES:
-            self._finish(None, "Il suono è troppo lungo (massimo 15 minuti)")
+            self._finish(None, tr("The sound is too long (max 15 minutes)"))
 
     def _on_ffmpeg_finished(self) -> None:
         proc = self._proc
@@ -408,21 +409,22 @@ class _DecodeJob(QObject):
         else:
             name = os.path.basename(self.path)
             if os.path.splitext(name)[1].lower() in SUPPORTED_VIDEO_EXTS:
-                self._finish(None, f"Il video non contiene una traccia audio leggibile: {name}")
+                self._finish(None, tr("The video has no readable audio track: {name}", name=name))
             else:
-                self._finish(None, f"Impossibile decodificare il file audio: {name}")
+                self._finish(None, tr("Couldn't decode the audio file: {name}", name=name))
 
     def _on_ffmpeg_error(self) -> None:
         if self._proc is None or self._finished:
             return
         if self._proc.error() == QProcess.ProcessError.FailedToStart:
-            self._finish(None, "Impossibile decodificare il file audio "
-                               f"{os.path.basename(self.path)} (ffmpeg non disponibile)")
+            self._finish(None, tr("Couldn't decode the audio file {name} (ffmpeg not available)",
+                                  name=os.path.basename(self.path)))
 
     # -- common
     def _on_timeout(self) -> None:
         if not self._finished:
-            self._finish(None, f"Decodifica troppo lenta, annullata: {os.path.basename(self.path)}")
+            self._finish(None, tr("Decoding too slow, canceled: {name}",
+                                  name=os.path.basename(self.path)))
 
     def _teardown(self) -> None:
         if self._decoder is not None:
@@ -602,8 +604,8 @@ def _same_file(a: str, b: str) -> bool:
 def _undecodable_message(path: str) -> str:
     name = os.path.basename(path)
     if os.path.splitext(name)[1].lower() in SUPPORTED_VIDEO_EXTS:
-        return f"Il video non contiene una traccia audio leggibile: {name}"
-    return f"Impossibile decodificare il file audio: {name}"
+        return tr("The video has no readable audio track: {name}", name=name)
+    return tr("Couldn't decode the audio file: {name}", name=name)
 
 
 class _EditedDecodeJob(QObject):
@@ -648,7 +650,7 @@ class _EditedDecodeJob(QObject):
         self._t0 = time.perf_counter()
         self._timeout.start(DECODE_TIMEOUT_MS)
         if not os.path.isfile(self.path):
-            self._finish(None, f"File audio non trovato: {self.path}")
+            self._finish(None, tr("Audio file not found: {path}", path=self.path))
             return
         self._expected = _expected_frames(self.edits, self._hint)
         if not self.edits["normalize"] and (self._expected is not None
@@ -678,11 +680,11 @@ class _EditedDecodeJob(QObject):
 
     def _common_failure(self, run: _FFmpegRun) -> bool:
         if run.failed_to_start:
-            self._finish(None, "Impossibile decodificare il file audio "
-                               f"{os.path.basename(self.path)} (ffmpeg non disponibile)")
+            self._finish(None, tr("Couldn't decode the audio file {name} (ffmpeg not available)",
+                                  name=os.path.basename(self.path)))
             return True
         if run.too_long:
-            self._finish(None, "Il suono è troppo lungo (massimo 15 minuti)")
+            self._finish(None, tr("The sound is too long (max 15 minutes)"))
             return True
         return False
 
@@ -696,7 +698,7 @@ class _EditedDecodeJob(QObject):
             data.chop(extra)
         if not run.ok or data.size() < BYTES_PER_FRAME:
             if run.ok and self.edits["trim_start_ms"] > 0:
-                self._finish(None, "La parte selezionata è oltre la fine del file")
+                self._finish(None, tr("The selected part is past the end of the file"))
             else:
                 self._finish(None, _undecodable_message(self.path))
             return None
@@ -726,7 +728,7 @@ class _EditedDecodeJob(QObject):
             self._finish(data, None)
         except Exception as exc:
             traceback.print_exc()
-            self._finish(None, f"Errore di decodifica: {exc}")
+            self._finish(None, tr("Decoding error: {error}", error=exc))
 
     def _on_pass1(self, run: _FFmpegRun) -> None:
         if run is not self._run or self._finished:
@@ -751,7 +753,7 @@ class _EditedDecodeJob(QObject):
                          data, self._on_pass2)
         except Exception as exc:
             traceback.print_exc()
-            self._finish(None, f"Errore di decodifica: {exc}")
+            self._finish(None, tr("Decoding error: {error}", error=exc))
 
     def _on_pass2(self, run: _FFmpegRun) -> None:
         if run is not self._run or self._finished:
@@ -762,14 +764,15 @@ class _EditedDecodeJob(QObject):
         data = run.out
         if not run.ok or data.size() < BYTES_PER_FRAME:
             err = run.last_error_line()
-            self._finish(None, "Impossibile applicare le modifiche audio"
-                               + (f": {err}" if err else ""))
+            self._finish(None, tr("Couldn't apply the audio edits: {error}", error=err) if err
+                         else tr("Couldn't apply the audio edits"))
             return
         self._finish(data, None)
 
     def _on_timeout(self) -> None:
         if not self._finished:
-            self._finish(None, f"Decodifica troppo lenta, annullata: {os.path.basename(self.path)}")
+            self._finish(None, tr("Decoding too slow, canceled: {name}",
+                                  name=os.path.basename(self.path)))
 
     def _teardown(self) -> None:
         run, self._run = self._run, None
@@ -814,7 +817,7 @@ class _ExportJob(QObject):
         self._finished = False
         self._timeout = QTimer(self)
         self._timeout.setSingleShot(True)
-        self._timeout.timeout.connect(lambda: self._finish("Esportazione troppo lenta, annullata"))
+        self._timeout.timeout.connect(lambda: self._finish(tr("Export too slow, canceled")))
 
     def start(self) -> None:
         self._timeout.start(EXPORT_TIMEOUT_MS)
@@ -838,7 +841,7 @@ class _ExportJob(QObject):
         self._decode = None
         job.deleteLater()
         if job.data is None:
-            self._finish(job.error_message or "Impossibile decodificare il file audio")
+            self._finish(job.error_message or tr("Couldn't decode the audio file"))
             return
         self._encode(job.data)
 
@@ -858,16 +861,16 @@ class _ExportJob(QObject):
         self._run = None
         run.deleteLater()
         if run.failed_to_start:
-            self._finish("ffmpeg non disponibile")
+            self._finish(tr("ffmpeg not available"))
             return
         if not run.ok or not os.path.isfile(self.part) or os.path.getsize(self.part) == 0:
             err = run.last_error_line()
-            self._finish("Esportazione non riuscita" + (f": {err}" if err else ""))
+            self._finish(tr("Export failed: {error}", error=err) if err else tr("Export failed"))
             return
         try:
             os.replace(self.part, self.dest)
         except OSError as exc:
-            self._finish(f"Impossibile salvare il file esportato: {exc.strerror or exc}")
+            self._finish(tr("Couldn't save the exported file: {error}", error=exc.strerror or exc))
             return
         self._finish("")
 
@@ -1000,7 +1003,7 @@ class _PlaybackWorker(QObject):
     sinks over a few workers: starts run in parallel and a start never starves every voice."""
 
     sink_ended = Signal(int, str)          # voice id, output kind
-    sink_error = Signal(int, str)          # voice id, Italian message
+    sink_error = Signal(int, str)          # voice id, translated message
     sink_active = Signal(int, str, float)  # preview sinks only: voice id, kind, monotonic time
 
     def __init__(self, cancelled: set):
@@ -1033,7 +1036,7 @@ class _PlaybackWorker(QObject):
             entry = self._entries.pop((vid, kind), None)
             if entry is not None:
                 self._dispose(entry.sink, entry.io)
-            self.sink_error.emit(vid, f"Errore di riproduzione: {exc}")
+            self.sink_error.emit(vid, tr("Playback error: {error}", error=exc))
             self.sink_ended.emit(vid, kind)
 
     def _start_sink(self, vid: int, kind: str, spec: dict) -> None:
@@ -1073,7 +1076,8 @@ class _PlaybackWorker(QObject):
             return                          # finished synchronously inside start()
         if sink.error() != QtAudio.Error.NoError or sink.state() == QtAudio.State.StoppedState:
             self._finish(entry, drain=False)
-            self.sink_error.emit(vid, f"Impossibile aprire l'uscita audio «{device.description()}»")
+            self.sink_error.emit(vid, tr("Couldn't open the audio output «{device}»",
+                                         device=device.description()))
 
     @Slot(object)
     def stop_voices(self, vids) -> None:
@@ -1229,11 +1233,11 @@ class _WorkerLink(QObject):
 
 class AudioEngine(QObject):
     playing_changed = Signal(str, bool)   # sound_id, any voice of it playing
-    error = Signal(str, str)              # sound_id, Italian message
+    error = Signal(str, str)              # sound_id, translated message
     # Editor preview (monitor device only, never the mic)
     preview_position = Signal(int)        # ms in the ORIGINAL file's timeline, ~30 Hz while playing
     preview_stopped = Signal()            # preview ended (end of clip, stop_preview, error)
-    preview_failed = Signal(str)          # Italian message (followed by preview_stopped)
+    preview_failed = Signal(str)          # translated message (followed by preview_stopped)
     export_finished = Signal(str, str)    # dest_path, error ("" = success)
 
     # commands to the worker thread (queued connections)
@@ -1350,7 +1354,7 @@ class AudioEngine(QObject):
             self._trigger(sound_id)
         except Exception as exc:
             traceback.print_exc()
-            self.error.emit(sound_id, f"Errore interno durante la riproduzione: {exc}")
+            self.error.emit(sound_id, tr("Internal error during playback: {error}", error=exc))
         finally:
             self._emit_changes()
 
@@ -1416,7 +1420,7 @@ class AudioEngine(QObject):
             return
         try:
             if not isinstance(path, str) or not path:
-                raise ValueError("Percorso del file audio non valido")
+                raise ValueError(tr("Invalid audio file path"))
             req = (os.path.abspath(os.path.expanduser(path)), normalize_edits(edits),
                    max(0, int(start_ms or 0)))
         except (ValueError, TypeError) as exc:
@@ -1435,7 +1439,7 @@ class AudioEngine(QObject):
                 self._pv_execute()
         except Exception as exc:
             traceback.print_exc()
-            self._pv_fail(f"Errore interno durante l'anteprima: {exc}")
+            self._pv_fail(tr("Internal error during the preview: {error}", error=exc))
 
     def stop_preview(self) -> None:
         active = (self._pv_request is not None or self._pv_vid is not None
@@ -1464,27 +1468,28 @@ class AudioEngine(QObject):
 
         try:
             if self._shut_down:
-                fail("Applicazione in chiusura")
+                fail(tr("The app is closing"))
                 return
             ed = normalize_edits(edits)
             if not isinstance(path, str) or not path or not reported:
-                raise ValueError("Percorso non valido")
+                raise ValueError(tr("Invalid path"))
             src = os.path.abspath(os.path.expanduser(path))
             dest = os.path.abspath(os.path.expanduser(reported))
             ext = os.path.splitext(dest)[1].lower()
             if ext not in EXPORT_FORMATS:
-                raise ValueError(f"Formato di esportazione non supportato: {ext or '(nessuna estensione)'}"
-                                 " (usa mp3, ogg, opus, wav, flac o m4a)")
+                raise ValueError(tr("Unsupported export format: {ext} (use mp3, ogg, opus, wav, flac or m4a)",
+                                    ext=ext or tr("(no extension)")))
             if not os.path.isfile(src):
-                raise ValueError(f"File audio non trovato: {src}")
+                raise ValueError(tr("Audio file not found: {path}", path=src))
             if _same_file(src, dest):
-                raise ValueError("Non puoi esportare sopra il file originale: scegli un altro nome")
+                raise ValueError(tr("You can't export over the original file: choose another name"))
             if os.path.isdir(dest):
-                raise ValueError(f"La destinazione è una cartella: {dest}")
+                raise ValueError(tr("The destination is a folder: {path}", path=dest))
             if not os.path.isdir(os.path.dirname(dest)):
-                raise ValueError(f"La cartella di destinazione non esiste: {os.path.dirname(dest)}")
+                raise ValueError(tr("The destination folder doesn't exist: {path}",
+                                    path=os.path.dirname(dest)))
             if dest in self._exports:
-                raise ValueError("Un'esportazione verso questo file è già in corso")
+                raise ValueError(tr("An export to this file is already in progress"))
             part = self._part_path(dest)
         except ValueError as exc:
             fail(str(exc))
@@ -1500,7 +1505,7 @@ class AudioEngine(QObject):
         except Exception as exc:
             traceback.print_exc()
             self._exports.pop(dest, None)
-            fail(f"Errore interno durante l'esportazione: {exc}")
+            fail(tr("Internal error during export: {error}", error=exc))
 
     def shutdown(self) -> None:
         if self._shut_down:
@@ -1560,7 +1565,7 @@ class AudioEngine(QObject):
                 self._pv_execute()
             except Exception as exc:
                 traceback.print_exc()
-                self._pv_fail(f"Errore interno durante l'anteprima: {exc}")
+                self._pv_fail(tr("Internal error during the preview: {error}", error=exc))
 
     def _on_pv_release(self) -> None:
         if self._pv_request is None:
@@ -1582,7 +1587,7 @@ class AudioEngine(QObject):
             return                           # already decoding this: it plays the latest start
         self._pv_cancel_job()                # stale decode
         if not os.path.isfile(path):
-            self._pv_fail(f"File audio non trovato: {path}")
+            self._pv_fail(tr("Audio file not found: {path}", path=path))
             return
         job = _EditedDecodeJob("", path, ed, self, source_frames=self._known_source_frames(path))
         self._pv_job = job
@@ -1603,7 +1608,7 @@ class AudioEngine(QObject):
         self._learn_source_frames(job)
         try:
             if job.data is None:
-                self._pv_fail(job.error_message or "Impossibile decodificare il file audio")
+                self._pv_fail(job.error_message or tr("Couldn't decode the audio file"))
                 return
             self._pv_pcm = (job.key, job.data)
             req = self._pv_request
@@ -1615,7 +1620,7 @@ class AudioEngine(QObject):
             self._pv_play(job.data, req[1], req[2])
         except Exception as exc:
             traceback.print_exc()
-            self._pv_fail(f"Errore interno durante l'anteprima: {exc}")
+            self._pv_fail(tr("Internal error during the preview: {error}", error=exc))
 
     def _pv_play(self, data: QByteArray, ed: dict, start_ms: int) -> None:
         frames = data.size() // BYTES_PER_FRAME
@@ -1631,7 +1636,7 @@ class AudioEngine(QObject):
             return
         device = self._monitor_device()     # even if monitor_enabled is False (explicit request)
         if device is None:
-            self._pv_fail("Nessun dispositivo di uscita audio disponibile")
+            self._pv_fail(tr("No audio output device available"))
             return
         vid = self._next_vid
         self._next_vid += 1
@@ -1757,7 +1762,7 @@ class AudioEngine(QObject):
         if entry is None:
             if not os.path.isfile(sound.path):
                 self._pending.pop(sid, None)
-                self.error.emit(sid, f"File audio non trovato: {sound.path}")
+                self.error.emit(sid, tr("Audio file not found: {path}", path=sound.path))
                 return
             if mode == "overlap":
                 self._pending[sid] = min(self._pending.get(sid, 0) + 1, MAX_PENDING_PER_SOUND)
@@ -1775,11 +1780,11 @@ class AudioEngine(QObject):
         if not outputs:
             s = self._library.settings
             if not s.monitor_enabled and not s.mic_enabled:
-                self.error.emit(sound.id, "Nessuna uscita attiva: abilita l'ascolto o il microfono")
+                self.error.emit(sound.id, tr("No active output: turn on listening or the microphone"))
             elif not s.monitor_enabled:
-                self.error.emit(sound.id, "Il dispositivo interno per il microfono non è disponibile")
+                self.error.emit(sound.id, tr("The internal microphone device isn't available"))
             else:
-                self.error.emit(sound.id, "Nessun dispositivo di uscita audio disponibile")
+                self.error.emit(sound.id, tr("No audio output device available"))
             return False
         while len(self._voices) >= MAX_VOICES:
             old_vid, _ = self._voices.popitem(last=False)
@@ -2105,7 +2110,7 @@ class AudioEngine(QObject):
             self._failed[sid] = job.key
             count = self._pending.pop(sid, 0)
             if urgent or count:
-                self.error.emit(sid, job.error_message or "Impossibile decodificare il file audio")
+                self.error.emit(sid, job.error_message or tr("Couldn't decode the audio file"))
             return
         entry = _CacheEntry(job.key, job.data)
         self._durations[sid] = (job.key, int(entry.size * 1000 // BYTES_PER_SEC))

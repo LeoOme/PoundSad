@@ -1,2 +1,30 @@
+# Python
 __pycache__/
-*.pyc
+*.py[cod]
+*.egg-info/
+.eggs/
+build/
+dist/
+.venv/
+venv/
+.mypy_cache/
+.pytest_cache/
+.ruff_cache/
+
+# Partial downloads (web import) and temporary files
+*.part
+*.tmp
+*~
+
+# Editors and IDEs
+.vscode/
+.idea/
+*.swp
+*.swo
+.*.kate-swp
+.kdev4/
+*.kdev4
+
+# OS
+.DS_Store
+.directory

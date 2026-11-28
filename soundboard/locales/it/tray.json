@@ -1,0 +1,22 @@
+{
+  "Couldn't change start at login ({path}): {error}": "Impossibile modificare l'avvio automatico ({path}): {error}",
+  "Hear myself": "Ascoltami",
+  "Hide": "Nascondi",
+  "Microphone: choose a source": "Microfono: scegli una sorgente",
+  "Microphone: off": "Microfono: disattivato",
+  "Microphone: {status}": "Microfono: {status}",
+  "Play into microphone": "Suona nel microfono",
+  "Quit": "Esci",
+  "Shortcuts on": "Scorciatoie attive",
+  "Shortcuts: off": "Scorciatoie: disattivate",
+  "Shortcuts: on": "Scorciatoie: attive",
+  "Show {app}": "Mostra {app}",
+  "Start at login updated: {path}": "Avvio automatico aggiornato: {path}",
+  "Start at login: off ({path})": "Avvio all'accesso: disattivato ({path})",
+  "Start at login: on ({path})": "Avvio all'accesso: attivo ({path})",
+  "Starts {app} at login, so global shortcuts work right away": "Avvia {app} all'accesso, così le scorciatoie globali sono subito attive",
+  "Stop all": "Ferma tutto",
+  "Usage: {command}": "Uso: {command}",
+  "active": "attivo",
+  "{app} keeps running in the notification area: shortcuts keep working. To quit it, use Quit in the icon menu.": "{app} resta attiva nell'area di notifica: le scorciatoie continuano a funzionare. Per chiuderla usa Esci dal menu dell'icona."
+}

@@ -25,8 +25,17 @@ from dataclasses import dataclass
 
 from PySide6.QtCore import QObject, QProcess, QTimer, Signal
 
+from . import APP_NAME
+from .i18n import tr
+
 INJECT_SINK_NAME = "soundboard_inject"
-INJECT_SINK_DESCRIPTION = "Soundboard (interno)"
+def inject_sink_description() -> str:
+    """Human readable name of the internal sink (shown by the desktop's audio settings).
+    Translated at sink creation time; quotes are stripped (it goes into pactl properties)."""
+    text = tr("{app} (internal)", app=APP_NAME)
+    return text.replace('"', "").replace("'", "").replace("\\", "")
+
+
 # Custom node property marking a sink created by this app. Its value is the PID of the
 # creating process: a marked sink whose creator is dead is a crash leftover we may adopt
 # and unload; one whose creator is still alive belongs to another running instance.
@@ -80,7 +89,7 @@ class PipeWireRouter(QObject):
     sources_changed = Signal()         # available microphones changed
     clients_changed = Signal()         # set of injected recording apps changed
     sink_ready_changed = Signal(bool)  # internal sink exists and is usable
-    error = Signal(str)                # human readable, Italian
+    error = Signal(str)                # human readable, translated
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -269,7 +278,7 @@ class PipeWireRouter(QObject):
 
     def _on_monitor_error(self, err) -> None:
         if err == QProcess.FailedToStart and not self._shut:
-            self.error.emit("Impossibile avviare pw-dump: il monitoraggio di PipeWire non è disponibile.")
+            self.error.emit(tr("Couldn't start pw-dump: PipeWire monitoring isn't available."))
             self._mon = None
 
     def _on_monitor_finished(self, *_args) -> None:
@@ -278,7 +287,7 @@ class PipeWireRouter(QObject):
         self._mon = None
         self._mon_failures += 1
         if self._mon_failures == 3:
-            self.error.emit("Il monitoraggio di PipeWire si è interrotto; nuovo tentativo in corso…")
+            self.error.emit(tr("PipeWire monitoring stopped; retrying…"))
         self._restart_timer.start(min(_MONITOR_RESTART_MS * self._mon_failures, 15000))
 
     def _on_monitor_output(self) -> None:
@@ -526,8 +535,8 @@ class PipeWireRouter(QObject):
             self._link_failures[pair] = count
             if count == _MAX_LINK_FAILURES:
                 port = self._ports.get(pair[1])
-                who = self._stream_name(port["node"]) if port else "un'applicazione"
-                self.error.emit(f"Impossibile collegare la soundboard a «{who}».")
+                who = self._stream_name(port["node"]) if port else tr("an application")
+                self.error.emit(tr("Couldn't connect the soundboard to «{name}».", name=who))
         if not self._reconcile_timer.isActive():
             self._reconcile_timer.start()
 
@@ -614,9 +623,10 @@ class PipeWireRouter(QObject):
     def _after_get_default(self, ok: bool, out: str, _err: str) -> None:
         if ok and out and out != INJECT_SINK_NAME:
             self._prev_default_sink = out
+        description = inject_sink_description()
         props = " ".join([
-            f'node.description="{INJECT_SINK_DESCRIPTION}"',
-            f'device.description="{INJECT_SINK_DESCRIPTION}"',
+            f'node.description="{description}"',
+            f'device.description="{description}"',
             "priority.session=1",
             "priority.driver=1",
             "node.virtual=true",
@@ -637,8 +647,9 @@ class PipeWireRouter(QObject):
         if mid is None:
             self._sink_failures += 1
             if self._sink_failures == 1:
-                msg = "Impossibile creare il dispositivo audio interno della soundboard"
-                self.error.emit(f"{msg}: {err}" if err else f"{msg}.")
+                self.error.emit(
+                    tr("Couldn't create the soundboard's internal audio device: {error}", error=err)
+                    if err else tr("Couldn't create the soundboard's internal audio device."))
             self._reconcile_timer.start()
             return
         self._sink_failures = 0

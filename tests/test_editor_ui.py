@@ -493,7 +493,7 @@ w.close()
 # --- real WaveformLoader, if available ------------------------------------------------------------------
 try:
     from soundboard.waveform import WaveformLoader
-except Exception as exc:  # module not there yet (another agent)
+except Exception as exc:  # real loader unavailable
     print(f"SKIP real WaveformLoader: {exc}")
     WaveformLoader = None
 if WaveformLoader is not None:

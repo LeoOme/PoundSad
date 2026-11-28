@@ -48,9 +48,13 @@ check("autostart: Exec=python3 -m soundboard --minimized",
       "Exec=python3 -m soundboard --minimized" in lines)
 check("autostart: Path= is the project dir, space unquoted",
       f"Path={proj}" in lines and " " in proj, f"{proj!r}")
-for key in ("Type=Application", "Name=Soundboard", "Icon=soundboard", "X-GNOME-Autostart-enabled=true",
+for key in ("Type=Application", "Name=PoundSad", "Icon=soundboard", "X-GNOME-Autostart-enabled=true",
             "X-KDE-autostart-after=panel"):
     check(f"autostart: {key}", key in lines)
+check("autostart: Comment in English + Comment[it]",
+      "Comment=Starts PoundSad at login, so global shortcuts work right away" in lines
+      and "Comment[it]=Avvia PoundSad all'accesso, così le scorciatoie globali sono subito attive" in lines,
+      str([l for l in lines if l.startswith("Comment")]))
 check("autostart: file mode 644", (path.stat().st_mode & 0o777) == 0o644, oct(path.stat().st_mode))
 # a Path with a space resolves: run the Exec module from Path= (just import it)
 r = subprocess.run([sys.executable, "-c", "import soundboard.app, soundboard.tray"], cwd=proj,
@@ -106,7 +110,7 @@ from PySide6.QtWidgets import QApplication, QSystemTrayIcon  # noqa: E402
 app = QApplication(sys.argv)
 from fakes import FakeEngine, FakeHotkeys, FakeRouter, build_library  # noqa: E402
 from soundboard import tray as traymod  # noqa: E402
-from soundboard.tray import CLOSE_NOTICE, TrayController  # noqa: E402
+from soundboard.tray import TrayController, close_notice  # noqa: E402
 from soundboard.ui.main_window import MainWindow  # noqa: E402
 
 # --- tray logic with fake engine/router/hotkeys
@@ -124,12 +128,12 @@ pump(0.1)
 check("tray: available -> QSystemTrayIcon created", isinstance(tray.icon, QSystemTrayIcon))
 check("tray: quitOnLastWindowClosed off while the tray exists", not app.quitOnLastWindowClosed())
 check("tray: menu items", [a.text() for a in tray.menu.actions() if not a.isSeparator()]
-      == ["Mostra Soundboard", "Ferma tutto", "Ascoltami", "Suona nel microfono", "Scorciatoie attive", "Esci"],
+      == ["Mostra PoundSad", "Ferma tutto", "Ascoltami", "Suona nel microfono", "Scorciatoie attive", "Esci"],
       str([a.text() for a in tray.menu.actions()]))
 check("tray: checkables reflect settings",
       tray.act_monitor.isChecked() and not tray.act_mic.isChecked() and tray.act_hotkeys.isChecked())
 check("tray: mic disabled without a mic source", not tray.act_mic.isEnabled())
-check("tray: tooltip has status", tray.icon.toolTip().startswith("Soundboard\n")
+check("tray: tooltip has status", tray.icon.toolTip().startswith("PoundSad\n")
       and "Microfono: disattivato" in tray.icon.toolTip(), tray.icon.toolTip())
 tray.act_monitor.trigger(); pump(0.05)
 check("tray: Ascoltami toggles monitor_enabled", lib.settings.monitor_enabled is False
@@ -159,14 +163,14 @@ tray.act_stop.trigger()
 check("tray: Ferma tutto", ("stop_all", None) in eng.calls)
 
 # show/hide
-check("tray: window hidden -> 'Mostra Soundboard'", not w.isVisible()
-      and tray.act_toggle.text() == "Mostra Soundboard")
+check("tray: window hidden -> 'Mostra PoundSad'", not w.isVisible()
+      and tray.act_toggle.text() == "Mostra PoundSad")
 tray.act_toggle.trigger(); pump(0.1)
 check("tray: Mostra shows the window", w.isVisible() and tray.act_toggle.text() == "Nascondi")
 lib.update_settings(window_geometry=None)
 tray._on_activated(QSystemTrayIcon.ActivationReason.Trigger); pump(0.1)
 check("tray: left click hides (geometry saved)", not w.isVisible() and lib.settings.window_geometry
-      and tray.act_toggle.text() == "Mostra Soundboard")
+      and tray.act_toggle.text() == "Mostra PoundSad")
 tray._on_activated(QSystemTrayIcon.ActivationReason.Trigger); pump(0.1)
 check("tray: left click shows again", w.isVisible())
 
@@ -177,7 +181,7 @@ accepted = w.close(); pump(0.1)
 check("close (close_to_tray): window hidden, not closed/quit",
       not accepted and not w.isVisible() and not quits, f"accepted={accepted} quits={quits}")
 check("close: geometry saved", bool(lib.settings.window_geometry))
-check("close: one-time notice shown", notes == [CLOSE_NOTICE] and lib.settings.tray_notice_shown, str(notes))
+check("close: one-time notice shown", notes == [close_notice()] and notes[0].startswith("PoundSad resta attiva") and lib.settings.tray_notice_shown, str(notes))
 tray.show_window(); pump(0.05)
 w.close(); pump(0.1)
 check("close: notice only once", len(notes) == 1 and not w.isVisible() and not quits)

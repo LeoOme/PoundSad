@@ -1,0 +1,345 @@
+# PoundSad architecture
+
+This document is for contributors. It explains how the modules fit together, how audio flows
+through PipeWire, which thread does what, and the conventions that keep the app responsive.
+For installation and usage see the [README](../README.md).
+
+## Principles
+
+- **Stack:** Python ≥ 3.10, PySide6 (QtWidgets, QtMultimedia, QtNetwork, QtDBus) and the standard
+  library. No numpy and no other pip dependencies. External tools: `ffmpeg`/`ffprobe`, `pactl`,
+  `pw-dump`, `pw-link`.
+- **Never block the GUI thread.** External commands run in `QProcess` (asynchronous), or as short
+  `subprocess` calls with a strict deadline. Graph changes are debounced.
+- **Internal identifiers stay `soundboard`.** The user-visible name is `APP_NAME = "PoundSad"`
+  (`soundboard/__init__.py`). The package name, the config dir `~/.config/soundboard`, the desktop
+  file id, the KGlobalAccel component and the PipeWire sink name all stay `soundboard`, so
+  existing sounds, settings and shortcuts keep working.
+- **Language:** code, comments and identifiers are English. UI strings are English source
+  strings wrapped in `tr()` (see [i18n](#i18n)).
+
+## Modules
+
+```
+soundboard/
+  __init__.py          APP_NAME, __version__
+  __main__.py          python3 -m soundboard -> app.main()
+  app.py               QApplication, wiring of all components, single instance, CLI, signals
+  config.py            Sound / Settings dataclasses, Library (persistent JSON), validation
+  audio_engine.py      decoding, PCM cache, voices (QAudioSink), policies, preview, export
+  pipewire_router.py   internal null sink, graph monitoring, links into recording apps
+  hotkeys.py           KDE KGlobalAccel over D-Bus, kept in sync with the Library
+  web_import.py        soundpad:// and http(s) downloads into the library
+  waveform.py          asynchronous waveform peaks for the editor (ffmpeg)
+  tray.py              system tray icon, close to tray, --minimized start
+  autostart.py         XDG autostart entry (no Qt; also a small CLI used by install.sh)
+  i18n.py              tr(), language selection, JSON catalogs
+  locales/<lang>/      translations, one flat JSON file per area
+  ui/
+    theme.py           dark palette and application style sheet
+    icons.py           sound icons (image or letter tile) and QPainter-drawn UI symbols
+    widgets.py         toggle switch, segmented control, status label, icon buttons, ...
+    sound_views.py     SoundModel, filter proxy, grid/list delegates and views
+    panels.py          OutputController, detail panel, Settings page
+    hotkey_edit.py     key-combination capture widget, keycaps, HotkeyBridge
+    dialogs.py         file pickers, confirmations, "Edit sound" dialog
+    editor.py          AudioEditorDialog (waveform, trim, fades, gain, normalize)
+    main_window.py     MainWindow: sidebar, views, detail panel, settings, bottom bar, toasts
+```
+
+## Wiring and data flow
+
+`app.build()` creates the components in this order and connects them:
+
+```
+Library ──settings_changed──► sync_router_target ──► PipeWireRouter.set_target_source()
+   │                                                        │
+   │                                   sink_ready_changed ──┴──► AudioEngine.set_inject_sink_ready()
+   ▼
+AudioEngine(library) ◄── trigger/stop ── MainWindow / HotkeyController / TrayController
+   │ playing_changed, error
+   ▼
+MainWindow(library, engine, router, hotkeys)  ◄── WebImporter (started/finished/failed → toasts)
+```
+
+- **`Library`** is the single source of truth for sounds and settings. UI code reads
+  `library.settings` freely but changes it only through `update_settings(**fields)` and
+  `update_sound(id, **fields)`. These validate the values and emit `settings_changed` /
+  `sounds_changed`, which the engine, router, hotkeys and views react to.
+- **`AudioEngine`** reacts to `settings_changed` (volumes apply live to running voices, outputs
+  are enabled or disabled) and to `sounds_changed` (cached PCM is invalidated when a path or an
+  edit changes).
+- **`OutputController`** (`ui/panels.py`) is the single place that turns output-related UI actions
+  (monitor, mic, devices, policies, download folder) into library settings and router calls. It
+  also computes the mic-injection status text.
+- **`HotkeyController`** watches the library and keeps KDE's bindings in sync. Key presses call
+  `engine.trigger(id)` (so the play policies apply), `engine.stop(id)` or `engine.stop_all()`.
+
+### Startup and shutdown
+
+`app.main()` → `launch()`:
+
+1. Language: `i18n.init(library.settings.language)` runs before any UI text is created.
+2. The router starts (unless `SOUNDBOARD_NO_ROUTER=1`), then the hotkeys, the main window and the
+   web importer are created.
+3. A `QLocalServer` listens for other instances, and the tray controller starts. With
+   `--minimized`, the *start minimized* setting and an available tray, only the tray icon is shown.
+4. `SIGINT`/`SIGTERM` request a normal quit. A 250 ms timer lets Python run signal handlers.
+
+`Components.shutdown()` is idempotent and runs on `aboutToQuit`. It removes the tray icon, aborts
+downloads (deleting `.part` files), deactivates the global shortcuts, stops the engine, removes
+the router's links and sink, and flushes the config.
+
+### Single instance and command line
+
+```
+python3 -m soundboard [--minimized] [soundpad://sound/url/<url> | <http(s) url>]
+```
+
+If an instance is already running, the new process connects to the local socket
+`soundboard-single-instance` and sends one newline-terminated message: `show`, `open <uri>` or
+`ping`. Then it exits. The running instance shows its window and imports the link.
+
+Environment variables for tests:
+
+| Variable | Effect |
+|---|---|
+| `SOUNDBOARD_INSTANCE_ID=<id>` | uses the socket `soundboard-single-instance-<id>` |
+| `SOUNDBOARD_NO_ROUTER=1` | does not start the PipeWire router (no sink, no links) |
+| `SOUNDBOARD_HOTKEY_COMPONENT=<name>` | registers shortcuts under another KGlobalAccel component |
+| `SOUNDBOARD_LANG=it\|en` | forces the UI language |
+
+## Configuration (`config.py`)
+
+- Stored in `$XDG_CONFIG_HOME/soundboard/config.json` (default `~/.config/soundboard/`). Writes are
+  atomic (temporary file + `os.replace`) and debounced. Pending changes are flushed on
+  `aboutToQuit` or by `Library.flush()`.
+- Unknown or missing JSON keys never break loading, so the format is forward and backward
+  compatible. Unknown top-level keys are preserved on save.
+- Icons chosen by the user are copied, scaled to at most 256 px, as PNG to
+  `~/.config/soundboard/icons/<sound_id>.png`, so they survive the original image moving.
+- `Sound` fields: `id`, `name`, `path`, `icon`, `volume`, the per-sound policy overrides
+  `play_mode` and `stop_others` (`None` = follow the global setting), `loop`, `hotkey_play`,
+  `hotkey_stop`, and the edit fields (see [Edit pipeline](#edit-pipeline)).
+- `Settings` hold the view mode, the global policies (`other_sounds_policy`: overlap/stop;
+  `same_sound_policy`: overlap/restart/stop), the monitor and mic outputs (enabled, device or
+  source, volume), the shortcuts (`hotkeys_enabled`, `hotkey_stop_all`), the download folder, the
+  tray and startup options, and `language`.
+- `effective_play_mode(id)` / `effective_stop_others(id)` resolve per-sound overrides against
+  the global settings. The engine uses them on every trigger.
+- Supported extensions: `SUPPORTED_AUDIO_EXTS`, `SUPPORTED_VIDEO_EXTS` (only the audio track is
+  used) and `SUPPORTED_IMAGE_EXTS`.
+
+## Audio engine (`audio_engine.py`)
+
+### Decoding and cache
+
+- Each sound is decoded once to raw PCM, 48 kHz stereo s16le. Unedited sounds use `QAudioDecoder`
+  (FFmpeg backend), with an `ffmpeg` subprocess as fallback. Video files and edited sounds always
+  go through ffmpeg.
+- PCM is kept in an LRU cache (`QByteArray`, about 300 MB). Every library sound is pre-decoded in
+  the background, at most two at a time. A sound is limited to 15 minutes.
+
+### Voices
+
+- A *voice* is one `QAudioSink` per enabled output (monitor and/or mic) in pull mode. Each reads
+  its own `QBuffer` over the shared cached bytes (implicitly shared, not copied). PipeWire mixes
+  the streams, so there is no mixing in Python. There are at most 32 voices.
+- Looping voices read from a tiny `QIODevice` that wraps its read position, so a loop never
+  re-creates the sink and has no gap.
+- A voice ends when its sink goes idle *and* its device is at the end. An idle state with data
+  left is an underrun and is ignored. The sink is deleted a little later (`DRAIN_MS`), so the
+  last milliseconds queued in the server are not cut. A watchdog cleans up stuck voices.
+- Volume: `sound.volume × output volume`, mapped through Qt's cubic volume curve, the same
+  perceptual curve PipeWire and the Plasma volume applet use.
+- The *mic copy* of a voice is played only into the internal sink (`soundboard_inject`), and only
+  while the router reports it ready (`set_inject_sink_ready`). Otherwise Qt would silently fall
+  back to the default output, the user's headphones.
+
+### Audio backend
+
+`app.py` and `audio_engine.py` set `QT_AUDIO_BACKEND=pulseaudio` (unless the user already set
+it) before QtMultimedia is first used. Qt's native PipeWire backend only sets the deprecated
+`node.target`, and Easy Effects with "process all outputs" then moves every stream into its own
+sink, so the mic copy would never reach `soundboard_inject`. Through pipewire-pulse, Qt sets
+`target.object`, which is respected. The FFmpeg hardware-decoder probe is disabled too
+(`QT_FFMPEG_*_HW_DEVICE_TYPES`), because it costs about half a second on first use.
+
+### Threading
+
+- The `AudioEngine` object (API, bookkeeping, decoding jobs) lives in the GUI thread.
+  `is_playing()` and `playing_ids()` are answered synchronously from that bookkeeping.
+- The sinks live in a few dedicated worker `QThread`s (`PLAYBACK_THREADS`, round robin). The
+  backend feeds pull-mode sinks from a timer in the sink's thread. With sinks on the GUI thread,
+  any GUI stall longer than the sink buffer caused audible gaps. In a worker the feeding is pure
+  C++ and doesn't need the GIL. `QAudioSink.start()` is synchronous (a server round trip of
+  about 12–30 ms), so several workers let the monitor and mic sinks of a voice, and rapid clicks,
+  start in parallel.
+- Decoding, waveform extraction, export and every PipeWire/KDE command run in `QProcess`. The
+  waveform reducer processes at most a bounded slice per event-loop turn.
+- Measured latency from trigger to sound is about 20–30 ms. The sink buffer is 150 ms: smaller
+  buffers underrun while other streams are being created.
+
+### Policies
+
+On `trigger(id)`, the engine resolves the effective play mode for the sound:
+
+- `overlap`: a new voice starts next to the running ones;
+- `restart`: running voices of that sound stop, and a new one starts;
+- `stop`: toggle, so if the sound is playing it stops, otherwise it starts.
+
+If `stop_others` applies, all other sounds stop first. `stop_all()` stops everything, including
+the editor preview.
+
+## PipeWire routing (`pipewire_router.py`)
+
+The goal is Soundpad-like injection without a virtual microphone for the user to select.
+
+1. **Internal sink.** `pactl load-module module-null-sink sink_name=soundboard_inject` (stereo,
+   48 kHz, float32), marked with the property `soundboard.inject=<pid>`. A marked sink whose
+   creator is dead is a crash leftover: it is adopted and later unloaded. A sink whose creator is
+   alive belongs to another running instance and is left alone. If WirePlumber makes the new sink
+   the default output, the previous default is restored.
+2. **Graph model.** A long-running `pw-dump -m` (`QProcess`) prints a full snapshot and then
+   incremental updates (removed objects come as `{"id": N, "info": null}`). The router keeps a
+   small model of nodes, ports and links. If the monitor dies, it restarts.
+3. **Sources.** `list_sources()` returns real and virtual `Audio/Source` nodes, excluding monitors
+   and our own sink.
+4. **Reconcile** (debounced, about 120 ms after any change). For the target source, every
+   `Stream/Input/Audio` node linked from that source's output ports is a recording app (Discord,
+   OBS, …). Our own process, monitor streams and peak meters are skipped. For each one, the
+   router links the internal sink's monitor ports to the stream's input ports with
+   `pw-link <out-port-id> <in-port-id>` (numeric ids, never names). Channels are matched FL→FL and
+   FR→FR, both to a mono input, or by order for unpositioned AUX ports. Links that are no longer
+   wanted are removed with `pw-link -d`.
+5. `injected_clients()` returns the human names of the linked apps (`application.name`, …). The
+   UI shows them as *Active in: Discord*.
+6. `shutdown()` removes our links and unloads the sink. App exit and `SIGTERM` both get there.
+
+Failures are bounded: sink creation and link creation have retry limits, and errors are reported
+once through the `error` signal.
+
+## Global shortcuts (`hotkeys.py`)
+
+- Backend: KDE's **KGlobalAccel** over D-Bus (`org.kde.kglobalaccel`). Action ids are
+  `play/<sound_id>`, `stop/<sound_id>` and `stop_all`, in the component `soundboard`. There are
+  no default keys: the user assigns them.
+- **Key format:** the portable `QKeySequence` text of *one* combination, canonicalized by
+  `config.normalize_hotkey()` (`alt+f12` → `Alt+F12`). Multi-key sequences and bare modifiers are
+  rejected. Inside the app, `Library` refuses a key already used by another sound or by *Stop
+  all* (`hotkey_owner()`).
+- **Never steal keys.** kglobalacceld's `setShortcut` does not refuse a key that another component
+  owns: both actions would share it. So every key is first checked with
+  `isGlobalShortcutAvailable` (after releasing our own previous key for that action), and a taken
+  key is never sent to KDE. `system_conflict(key)` describes the owner for the UI.
+- Registration uses the flags `SetPresent | NoAutoloading`: the library is the source of truth.
+  Changes made in System Settings are adopted back through `yourShortcutsChanged`.
+- `hotkeys_enabled = False` and app shutdown call `setInactive`. The keys stay reserved and listed
+  in System Settings, but KDE stops grabbing them.
+- While the UI captures a key (`HotkeyEdit`), `set_capturing(True)` calls `blockGlobalShortcuts`,
+  so existing global shortcuts reach the capture widget. A 15 s safety timeout always unblocks.
+- PySide6 D-Bus limits: plain `QDBusMessage` calls work for basic types, but PySide6 can't read
+  complex replies (`ai`, `aas`) or build a `u`. So `setShortcut`/`shortcut` go through
+  `QMetaObject.invokeMethod` on a dynamic `QDBusInterface`, where QtDBus does the marshalling.
+- Without KGlobalAccel (other desktops), `is_available()` is false. The UI shows a "not available"
+  state but still stores keys, which are activated when the service appears
+  (`QDBusServiceWatcher`).
+- The UI talks to the controller through `HotkeyBridge` (`ui/hotkey_edit.py`). The bridge also
+  works with `hotkeys=None`.
+
+## Edit pipeline
+
+Edits are **non-destructive**: they are fields of `Sound`, and the file on disk is never modified.
+
+| Field | Meaning |
+|---|---|
+| `trim_start_ms`, `trim_end_ms` | kept part, in the original file's timeline (`None` end = file end) |
+| `fade_in_ms`, `fade_out_ms` | linear fades, each clamped to half the trimmed length |
+| `gain_db` | extra gain, clamped to ±20 dB |
+| `normalize` | peak of the trimmed part to −1 dBFS, applied before `gain_db` |
+
+Processing order: **trim → normalize → gain → fades**. `Sound.has_edits()` tells whether any
+field differs from the defaults.
+
+- **Decoding** (`_EditedDecodeJob`) uses ffmpeg with the chain
+  `[-ss coarse] atrim,asetpts → aresample=48000,aformat=s16:stereo → volume → [alimiter] → afade in → afade out`.
+  `atrim` is sample-exact (a plain input `-ss` was off by about 5 ms on AAC). A coarse input seek
+  lands a little earlier for late trim starts.
+- **One pass when possible.** ffmpeg needs about 150 ms just to start. Without normalize, and with
+  a known trimmed length, one process does everything. Otherwise a first pass computes the exact
+  peak (`astats`) and length, and a second pass applies volume and fades.
+- **Clipping.** Boosts get an `alimiter` with its ceiling at −0.5 dBFS. It is bit-transparent below
+  the ceiling, so it only touches peaks that would clip.
+- The cached PCM, `duration_ms()` (the edited length), the monitor and the mic all reflect the
+  edits. Changing any edit field invalidates the cache and re-decodes the sound.
+- **Waveform** (`waveform.py`): `WaveformLoader.load(path)` decodes the *original* file with ffmpeg
+  to mono 8 kHz and reduces it to 2000 (min, max) buckets while ffmpeg runs, in bounded slices per
+  event-loop turn. It emits `ready(peaks, duration_ms)` or `failed(message)`.
+- **Preview:** `engine.preview(path, edits, start_ms)` decodes with unsaved edits and plays on the
+  *monitor device only*, never the mic, even when monitoring is disabled. `start_ms` is in the
+  edited timeline, while `preview_position(ms)` reports in the original one (about 30 Hz). Rapid
+  calls are throttled (the latest call wins), and decoded PCM is reused when only the start
+  position changes.
+- **Export:** `engine.export_edited(path, edits, dest)` encodes the same edited PCM with ffmpeg.
+  The format follows the extension (`.mp3 .ogg .opus .wav .flac .m4a`). The file is written to
+  `<dest>.part` and renamed when complete. The result is reported by `export_finished(dest, error)`.
+- **UI:** `AudioEditorDialog(library, engine, sound_id)` (`ui/editor.py`). Nothing is written to
+  the library until *Save*. Its entry points are the detail panel and the sound's context menu.
+
+## Web import (`web_import.py`)
+
+- `parse_soundpad_uri()` accepts `soundpad://sound/url/<http(s) url>`. The inner URL can be raw or
+  fully percent-encoded, and is decoded once. Plain http(s) links (dragged from a browser) are
+  accepted too.
+- `WebImporter.import_url()` downloads with `QNetworkAccessManager` into
+  `effective_download_dir(settings)` (default `<XDG music dir>/soundboard`). Limits: 100 MB, a
+  60 s inactivity timeout, 3 concurrent downloads and 10 redirects.
+- Redirects are followed manually: only http/https, and a redirect to `soundpad://…` is
+  unwrapped. Content type and extension are checked before the file is accepted.
+- Downloads are written to `<name>.part` and renamed without overwriting (`name (2).ext`, …). Then
+  `library.add_sound(path, name=<stem>)` is called, and the window selects the new sound.
+- `install.sh` registers the app as the `x-scheme-handler/soundpad` handler. The browser starts
+  `python3 -m soundboard <uri>`, which forwards it to the running instance.
+
+## Tray and autostart
+
+- `tray.TrayController` owns the `QSystemTrayIcon` and its menu: show/hide, *Stop all*, hear
+  myself, play into microphone, shortcuts on/off, quit. It also handles close-to-tray (through the
+  window's `close_hook`) and the `--minimized` start, which waits up to 15 s for the panel's tray
+  to appear at login. Tray availability can be injected, so the logic is testable offscreen.
+- `autostart.py` manages `$XDG_CONFIG_HOME/autostart/soundboard.desktop`. The file existing means
+  start at login is enabled. Its `Exec` is `python3 -m soundboard --minimized` with `Path=` set to
+  the project folder. It has no Qt dependency, so `install.sh` can run
+  `python3 -m soundboard.autostart --refresh` to re-point an existing entry after the folder moves.
+
+## i18n
+
+- `i18n.tr(english_text, **placeholders)` translates an English source string and formats
+  `{name}` placeholders with `str.format`. If a translation is missing or broken, the English
+  text is used.
+- Catalogs: `soundboard/locales/<lang>/*.json`, each a flat `{"English": "Translation"}` object.
+  All files of a language are merged, one per area (fewer merge conflicts). English needs no
+  catalog.
+- `Settings.language` is `"auto"`, `"it"` or `"en"`. `"auto"` follows the desktop locale, with
+  English as the fallback. The environment variable `SOUNDBOARD_LANG` overrides it (tests pin
+  Italian). The language is chosen once in `build()`, and changing it needs a restart.
+- **Rule:** never call `tr()` at import time (in module-level constants), because the language
+  is chosen after startup.
+- Adding a language: create `soundboard/locales/<code>/`, translate the strings, and add the code
+  to `LANGUAGES` in `i18n.py`.
+
+## Tests
+
+`tests/run_all.sh` runs every script in `tests/`. Each script prints `PASS`/`FAIL` lines and an
+`N/M passed` summary.
+
+- UI tests (`test_ui_clicks`, `test_editor_ui`, `test_tray_autostart`, …) run with
+  `QT_QPA_PLATFORM=offscreen`, a temporary `XDG_CONFIG_HOME` and the fakes in `tests/fakes.py`
+  (`FakeEngine`, `FakeEditEngine`, `FakeRouter`, `FakeHotkeys`, `FakeWaveformLoader`).
+- Integration tests (`test_audio_integration`, `test_engine_edits`, `test_router_instances`,
+  `test_video`, `test_hotkeys_e2e`) use the real PipeWire and KDE. They create temporary null
+  sinks and a fake microphone (`sbtest_mic`), so test tones can never reach real apps, and they
+  register shortcuts under a separate KGlobalAccel component. They exit with `SKIP` (code 2)
+  while the user's own instance is running.
+- `tools/make_screenshots.py` builds a demo library with the same fakes and saves the README
+  screenshots offscreen.

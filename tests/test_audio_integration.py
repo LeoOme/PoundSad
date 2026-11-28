@@ -89,8 +89,12 @@ try:
         lib.update_settings(same_sound_policy="overlap")
         for _ in range(4):
             eng.trigger(ids[2]); pump(0.05)
-        n = sum(1 for t in sink_targets() if t in ("sbtest_monitor", "soundboard_inject"))
-        check("same=overlap stacks voices", n >= 8, f"streams={n}")
+        # Streams are opened on worker threads: allow a moment for the last voice to appear.
+        def n_streams():
+            return sum(1 for t in sink_targets() if t in ("sbtest_monitor", "soundboard_inject"))
+        wait_for(lambda: n_streams() >= 8, 1.0)
+        n = n_streams()
+        check("same=overlap stacks voices (4 voices x 2 outputs)", n >= 8, f"streams={n}")
         QTest.keyClick(win, Qt.Key_Escape); pump(0.5)
         check("Esc stops everything", not eng.playing_ids())
 

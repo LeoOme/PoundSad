@@ -76,7 +76,7 @@ def user_instance_pids() -> list[int]:
 def require_no_user_instance() -> None:
     pids = user_instance_pids()
     if pids:
-        print(f"SKIP: la Soundboard è aperta (PID {pids}): chiudila prima di questo test.")
+        print(f"SKIP: PoundSad is running (PID {pids}): quit it (tray menu → Quit) before this test.")
         sys.exit(2)
 
 

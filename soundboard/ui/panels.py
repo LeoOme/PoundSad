@@ -25,33 +25,52 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from .. import APP_NAME, i18n
 from ..config import SUPPORTED_IMAGE_EXTS, default_download_dir, effective_download_dir
+from ..i18n import tr
 from . import theme
 from .dialogs import choose_image, confirm_delete
-from .hotkey_edit import UNAVAILABLE_TEXT, HotkeyBridge, HotkeyRow
+from .hotkey_edit import HotkeyBridge, HotkeyRow
 from .icons import SoundIconCache, draw_symbol, symbol_icon, symbol_pixmap
 from .sound_views import format_duration
 from .widgets import RoundToggle, Segmented, StatusLabel, ToggleSwitch, VolumeSlider, hline
 
 try:
-    from ..pipewire_router import INJECT_SINK_NAME
+    from ..pipewire_router import INJECT_SINK_NAME, inject_sink_description
 except Exception:  # pragma: no cover - router module not importable
     INJECT_SINK_NAME = "soundboard_inject"
 
-OTHER_POLICY_OPTIONS = [
-    ("overlap", "Sovrapponi", "Il nuovo suono parte insieme a quelli già in riproduzione"),
-    ("stop", "Ferma", "Avviare un suono ferma tutti gli altri"),
-]
-SAME_POLICY_OPTIONS = [
-    ("overlap", "Sovrapponi", "Ogni nuova riproduzione si sovrappone a quella in corso"),
-    ("restart", "Riavvia", "Riprodurlo di nuovo lo fa ripartire dall'inizio"),
-    ("stop", "Ferma", "Riprodurlo di nuovo mentre suona lo ferma (avvia/ferma)"),
-]
-PLAY_MODE_LABELS = {"overlap": "Sovrapponi", "restart": "Riavvia", "stop": "Avvia/ferma"}
+    def inject_sink_description() -> str:
+        return ""
 
-MIC_HINT = ("Scegli la sorgente da cui registrano le tue app (Discord, OBS, …), ad es. "
-            "«Easy Effects Source» per mantenere i filtri. I suoni vengono aggiunti all'audio "
-            "che quelle app ricevono, senza un microfono virtuale da selezionare.")
+# Texts are translated when used (never at import time: the language is chosen at startup).
+
+def other_policy_options() -> list[tuple[str, str, str]]:
+    """Global "other sounds" policy: [(value, label, tooltip), ...]."""
+    return [
+        ("overlap", tr("Overlap"), tr("The new sound plays together with the ones already playing")),
+        ("stop", tr("Stop"), tr("Starting a sound stops all the others")),
+    ]
+
+
+def same_policy_options() -> list[tuple[str, str, str]]:
+    """Global "same sound" policy: [(value, label, tooltip), ...]."""
+    return [
+        ("overlap", tr("Overlap"), tr("Each new play overlaps the one already playing")),
+        ("restart", tr("Restart"), tr("Playing it again restarts it from the beginning")),
+        ("stop", tr("Stop"), tr("Playing it again while it plays stops it (play/stop)")),
+    ]
+
+
+def play_mode_labels() -> dict[str, str]:
+    return {"overlap": tr("Overlap"), "restart": tr("Restart"), "stop": tr("Play/stop")}
+
+
+def mic_hint() -> str:
+    return tr("Choose the source your apps record from (Discord, OBS, …), e.g. "
+              "“Easy Effects Source” to keep your filters. Sounds are added to the audio "
+              "those apps receive, with no virtual microphone to select.")
+
 
 
 # --- Output controller ----------------------------------------------------------
@@ -81,12 +100,13 @@ class OutputController(QObject):
 
     # --- devices
     def output_devices(self) -> list[tuple[str | None, str]]:
-        out: list[tuple[str | None, str]] = [(None, "Predefinito di sistema")]
+        out: list[tuple[str | None, str]] = [(None, tr("System default"))]
         for dev in QMediaDevices.audioOutputs():
             dev_id = bytes(dev.id().data()).decode(errors="replace")
             if INJECT_SINK_NAME in dev_id or INJECT_SINK_NAME in dev.description():
                 continue
-            if dev.description().strip() == "Soundboard (interno)":
+            # Description check as a fallback (older versions used "Soundboard (interno)").
+            if dev.description().strip() in ("Soundboard (interno)", inject_sink_description()):
                 continue
             out.append((dev_id, dev.description()))
         return out
@@ -96,7 +116,7 @@ class OutputController(QObject):
         for dev_id, desc in self.output_devices():
             if dev_id == cur:
                 return desc
-        return f"{cur} (non disponibile)" if cur else "Predefinito di sistema"
+        return tr("{name} (unavailable)", name=cur) if cur else tr("System default")
 
     def sources(self):
         try:
@@ -107,11 +127,11 @@ class OutputController(QObject):
     def source_label(self, name: str | None = None) -> str:
         name = self.settings.mic_source if name is None else name
         if not name:
-            return "Nessuna sorgente"
+            return tr("No source")
         for src in self.sources():
             if src.name == name:
                 return src.description or src.name
-        return f"{name} (non disponibile)"
+        return tr("{name} (unavailable)", name=name)
 
     # --- actions
     def _sync_router(self) -> None:
@@ -173,28 +193,28 @@ class OutputController(QObject):
         """(text, level, tooltip) for the injection status."""
         s = self.settings
         if not s.mic_enabled:
-            return ("Disattivato", "off",
-                    "Attiva «Suona nel microfono» per far sentire i suoni a chi ti ascolta.")
+            return (tr("Off"), "off",
+                    tr("Turn on “Play into microphone” so the people listening to you hear the sounds."))
         try:
             ready = self.router.is_sink_ready()
         except Exception:
             ready = False
         if not ready:
-            return ("Sink interno non pronto", "warn",
-                    "Il collegamento con PipeWire non è ancora pronto: i suoni non arrivano al microfono.")
+            return (tr("Internal sink not ready"), "warn",
+                    tr("The connection with PipeWire is not ready yet: sounds don't reach the microphone."))
         if not s.mic_source:
-            return ("Scegli una sorgente", "warn", "Scegli la sorgente microfono da cui registrano le tue app.")
+            return (tr("Choose a source"), "warn", tr("Choose the microphone source your apps record from."))
         src = self.source_label()
         try:
             clients = list(self.router.injected_clients())
         except Exception:
             clients = []
         if clients:
-            text = "Attivo su: " + ", ".join(clients)
-            return (text, "ok", f"{text}\nSorgente: {src}")
-        return ("Nessuna app sta registrando", "idle",
-                f"Nessuna app sta registrando da {src}.\nAppena un'app (es. Discord) usa questa sorgente, "
-                "riceverà anche i suoni.")
+            text = tr("Active in: {apps}", apps=", ".join(clients))
+            return (text, "ok", text + "\n" + tr("Source: {source}", source=src))
+        return (tr("No app is recording"), "idle",
+                tr("No app is recording from {source}.\nAs soon as an app (e.g. Discord) uses this source, "
+                   "it will receive the sounds too.", source=src))
 
 
 # --- Detail panel --------------------------------------------------------------
@@ -213,7 +233,7 @@ class _IconButton(QAbstractButton):
         self.setCursor(Qt.PointingHandCursor)
         self.setAttribute(Qt.WA_Hover, True)
         self.setAcceptDrops(True)
-        self.setToolTip("Clic per scegliere un'immagine (puoi anche trascinarla qui)")
+        self.setToolTip(tr("Click to choose an image (you can also drag it here)"))
         self._drag = False
 
     def set_sound(self, sound) -> None:
@@ -250,7 +270,7 @@ class _IconButton(QAbstractButton):
             p.setFont(f)
             p.setPen(QColor("#FFFFFF"))
             p.drawText(QRectF(0, r.center().y() + 8, r.width(), 22), Qt.AlignCenter,
-                       "Rilascia qui" if self._drag else "Cambia immagine")
+                       tr("Drop here") if self._drag else tr("Change image"))
         if self._drag:
             from PySide6.QtGui import QPen
             p.setPen(QPen(QColor(theme.ACCENT), 2, Qt.DashLine))
@@ -285,24 +305,25 @@ class _IconButton(QAbstractButton):
 
 
 class _Notice(QFrame):
-    """Inline warning line: icon + wrapped text + optional link button."""
+    """Inline notice line: icon + wrapped text + optional link button (warning or accent color)."""
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, color: str | None = None, symbol: str = "warning"):
         super().__init__(parent)
+        color = color or theme.WARNING
         self.setObjectName("hotkeyNotice")
         self.setAttribute(Qt.WA_StyledBackground, True)
         self.setStyleSheet(
-            f"QFrame#hotkeyNotice {{ background: {theme.qcolor(theme.WARNING, 0.09).name(QColor.HexArgb)};"
+            f"QFrame#hotkeyNotice {{ background: {theme.qcolor(color, 0.09).name(QColor.HexArgb)};"
             f" border-radius: 8px; }}")
         lay = QHBoxLayout(self)
         lay.setContentsMargins(10, 7, 8, 7)
         lay.setSpacing(8)
         self.icon = QLabel()
         self.icon.setFixedSize(16, 16)
-        self.icon.setPixmap(symbol_pixmap("warning", 16, theme.WARNING, self.devicePixelRatioF()))
+        self.icon.setPixmap(symbol_pixmap(symbol, 16, color, self.devicePixelRatioF()))
         self.text = QLabel()
         self.text.setWordWrap(True)
-        self.text.setStyleSheet(f"color: {theme.WARNING}; font-size: 12px;")
+        self.text.setStyleSheet(f"color: {color}; font-size: 12px;")
         self.link = QPushButton()
         self.link.setObjectName("link")
         self.link.setCursor(Qt.PointingHandCursor)
@@ -368,11 +389,11 @@ class DetailPanel(QFrame):
         ic.setPixmap(symbol_pixmap("music", 40, theme.TEXT_FAINT, self.devicePixelRatioF()))
         ic.setAlignment(Qt.AlignCenter)
         el.addWidget(ic)
-        t = QLabel("Nessun suono selezionato")
+        t = QLabel(tr("No sound selected"))
         t.setObjectName("sectionTitle")
         t.setAlignment(Qt.AlignCenter)
         el.addWidget(t)
-        h = QLabel("Seleziona un suono per modificarne icona, volume e modalità di riproduzione.")
+        h = QLabel(tr("Select a sound to change its icon, volume and play mode."))
         h.setObjectName("hint")
         h.setWordWrap(True)
         h.setAlignment(Qt.AlignCenter)
@@ -406,10 +427,10 @@ class DetailPanel(QFrame):
         links = QHBoxLayout()
         links.setSpacing(0)
         links.addStretch(1)
-        self._change_icon = QPushButton("Cambia icona")
+        self._change_icon = QPushButton(tr("Change icon"))
         self._change_icon.setObjectName("link")
         self._change_icon.setCursor(Qt.PointingHandCursor)
-        self._remove_icon = QPushButton("Rimuovi icona")
+        self._remove_icon = QPushButton(tr("Remove icon"))
         self._remove_icon.setObjectName("link")
         self._remove_icon.setCursor(Qt.PointingHandCursor)
         links.addWidget(self._change_icon)
@@ -422,7 +443,7 @@ class DetailPanel(QFrame):
         self._name = QLineEdit()
         self._name.setObjectName("nameEdit")
         self._name.setAlignment(Qt.AlignCenter)
-        self._name.setToolTip("Clic per rinominare")
+        self._name.setToolTip(tr("Click to rename"))
         lay.addWidget(self._name)
         self._info = QLabel()
         self._info.setObjectName("hint")
@@ -430,7 +451,7 @@ class DetailPanel(QFrame):
         lay.addSpacing(2)
         lay.addWidget(self._info)
         # "Modificato" badge: shown when the sound has non-destructive audio edits
-        self._edited_badge = QLabel("Modificato")
+        self._edited_badge = QLabel(tr("Edited"))
         self._edited_badge.setStyleSheet(
             f"color: {theme.ACCENT}; background: {theme.qcolor(theme.ACCENT, 0.14).name(QColor.HexArgb)};"
             " border-radius: 7px; padding: 1px 8px; font-size: 11px; font-weight: 600;")
@@ -442,18 +463,18 @@ class DetailPanel(QFrame):
         lay.addLayout(badge_row)
         lay.addSpacing(14)
 
-        self._play = QPushButton("Riproduci")
+        self._play = QPushButton(tr("Play"))
         self._play.setObjectName("primary")
         self._play.setIconSize(QSize(16, 16))
         self._play.setCursor(Qt.PointingHandCursor)
         self._play.setMinimumHeight(38)
-        self._edit_audio = QPushButton("Modifica audio…")
+        self._edit_audio = QPushButton(tr("Edit audio…"))
         self._edit_audio.setIcon(symbol_icon("scissors", theme.TEXT_DIM))
         self._edit_audio.setIconSize(QSize(16, 16))
         self._edit_audio.setCursor(Qt.PointingHandCursor)
         self._edit_audio.setMinimumHeight(38)
-        self._edit_audio.setToolTip("Taglio, dissolvenze, amplificazione e normalizzazione "
-                                    "(il file originale non cambia)")
+        self._edit_audio.setToolTip(tr("Trim, fades, gain and normalization "
+                                       "(the original file doesn't change)"))
         self._edit_audio.clicked.connect(lambda: self._id and self.editAudioRequested.emit(self._id))
         play_row = QHBoxLayout()
         play_row.setSpacing(8)
@@ -470,7 +491,7 @@ class DetailPanel(QFrame):
         spk = QLabel()
         spk.setPixmap(symbol_pixmap("speaker", 18, theme.TEXT_DIM, self.devicePixelRatioF()))
         spk.setFixedSize(18, 18)
-        vlabel = QLabel("Volume")
+        vlabel = QLabel(tr("Volume"))
         vlabel.setObjectName("sectionTitle")
         self._vol = VolumeSlider(min_width=60)
         self._vol_spin = QSpinBox()
@@ -488,7 +509,7 @@ class DetailPanel(QFrame):
         lay.addSpacing(11)
 
         # play mode
-        lay.addWidget(_section_header("restart", "Modalità di riproduzione"))
+        lay.addWidget(_section_header("restart", tr("Play mode")))
         lay.addSpacing(12)
         modes = QHBoxLayout()
         modes.setSpacing(0)
@@ -496,10 +517,10 @@ class DetailPanel(QFrame):
         self._mode_group.setExclusive(True)
         self._mode_buttons: dict[str | None, RoundToggle] = {}
         mode_defs = [
-            (None, "auto", "Predefinita: usa l'impostazione globale «Stesso suono»"),
-            ("overlap", "overlap", "Sovrapponi: ogni nuova riproduzione si sovrappone a quella in corso"),
-            ("restart", "restart", "Riavvia: riprodurlo di nuovo lo fa ripartire dall'inizio"),
-            ("stop", "playstop", "Avvia/ferma: riprodurlo di nuovo mentre suona lo ferma"),
+            (None, "auto", tr("Default: uses the global “Same sound” setting")),
+            ("overlap", "overlap", tr("Overlap: each new play overlaps the one already playing")),
+            ("restart", "restart", tr("Restart: playing it again restarts it from the beginning")),
+            ("stop", "playstop", tr("Play/stop: playing it again while it plays stops it")),
         ]
         for i, (value, sym, tip) in enumerate(mode_defs):
             b = RoundToggle(sym, tip, 44)
@@ -519,35 +540,35 @@ class DetailPanel(QFrame):
         lay.addSpacing(11)
 
         # options
-        lay.addWidget(_section_header("sliders", "Opzioni"))
+        lay.addWidget(_section_header("sliders", tr("Options")))
         lay.addSpacing(12)
-        self._stop_others = QCheckBox("Ferma gli altri suoni")
+        self._stop_others = QCheckBox(tr("Stop other sounds"))
         self._stop_others.setTristate(True)
         self._stop_others.setCursor(Qt.PointingHandCursor)
-        self._stop_others.setToolTip(
-            "Spuntato: avviare questo suono ferma gli altri.\nVuoto: si sovrappone agli altri.\n"
-            "Trattino: segue l'impostazione globale «Altri suoni».")
+        self._stop_others.setToolTip(tr(
+            "Checked: starting this sound stops the others.\nEmpty: it overlaps the others.\n"
+            "Dash: follows the global “Other sounds” setting."))
         lay.addWidget(self._stop_others)
         self._stop_hint = QLabel()
         self._stop_hint.setObjectName("hint")
         self._stop_hint.setContentsMargins(30, 0, 0, 0)
         lay.addWidget(self._stop_hint)
         lay.addSpacing(10)
-        self._loop = QCheckBox("Loop")
+        self._loop = QCheckBox(tr("Loop"))
         self._loop.setCursor(Qt.PointingHandCursor)
-        self._loop.setToolTip("Ripete il suono finché non lo fermi")
+        self._loop.setToolTip(tr("Repeats the sound until you stop it"))
         lay.addWidget(self._loop)
         lay.addSpacing(11)
         lay.addWidget(hline())
         lay.addSpacing(11)
 
         # global hotkeys
-        lay.addWidget(_section_header("keyboard", "Scorciatoie"))
+        lay.addWidget(_section_header("keyboard", tr("Shortcuts")))
         lay.addSpacing(10)
         self._hk_rows: dict[str, HotkeyRow] = {}
         for field, caption, tip in (
-                ("hotkey_play", "Riproduci", "Tasto globale che riproduce questo suono"),
-                ("hotkey_stop", "Ferma", "Tasto globale che ferma questo suono")):
+                ("hotkey_play", tr("Play"), tr("Global shortcut that plays this sound")),
+                ("hotkey_stop", tr("Stop"), tr("Global shortcut that stops this sound"))):
             row = HotkeyRow(caption, self._hk, caption_width=62, full_width_message=True)
             row.caption.setToolTip(tip)
             row.edit.set_checker(lambda key, f=field: self._hk.check(key, (self._id, f)))
@@ -564,7 +585,7 @@ class DetailPanel(QFrame):
         lay.addWidget(self._hk_notice)
         lay.addStretch(1)
 
-        self._delete = QPushButton("Elimina suono")
+        self._delete = QPushButton(tr("Delete sound"))
         self._delete.setObjectName("dangerOutline")
         self._delete.setIcon(symbol_icon("trash", theme.DANGER))
         self._delete.setIconSize(QSize(16, 16))
@@ -673,33 +694,37 @@ class DetailPanel(QFrame):
             if edited:
                 tip = []
                 if s.trim_start_ms or s.trim_end_ms is not None:
-                    end = "fine" if s.trim_end_ms is None else f"{s.trim_end_ms / 1000:.2f} s"
-                    tip.append(f"Taglio: {s.trim_start_ms / 1000:.2f} s – {end}")
+                    end = tr("end") if s.trim_end_ms is None else f"{s.trim_end_ms / 1000:.2f} s"
+                    tip.append(tr("Trim: {start} s – {end}", start=f"{s.trim_start_ms / 1000:.2f}", end=end))
                 if s.fade_in_ms or s.fade_out_ms:
-                    tip.append(f"Dissolvenza: {s.fade_in_ms} ms / {s.fade_out_ms} ms")
+                    tip.append(tr("Fade: {fade_in} ms / {fade_out} ms",
+                                  fade_in=s.fade_in_ms, fade_out=s.fade_out_ms))
                 if s.gain_db:
-                    tip.append(f"Amplificazione: {s.gain_db:+.1f} dB")
+                    tip.append(tr("Gain: {gain} dB", gain=f"{s.gain_db:+.1f}"))
                 if s.normalize:
-                    tip.append("Normalizzato")
-                self._edited_badge.setToolTip("\n".join(tip) + "\nIl file originale non viene modificato.")
+                    tip.append(tr("Normalized"))
+                tip.append(tr("The original file is not modified."))
+                self._edited_badge.setToolTip("\n".join(tip))
             v = round(s.volume * 100)
             self._vol.setValue(v)
             self._vol_spin.setValue(v)
             mode = getattr(s, "play_mode", None)
             btn = self._mode_buttons.get(mode) or self._mode_buttons[None]
             btn.setChecked(True)
-            glob = PLAY_MODE_LABELS.get(self._library.settings.same_sound_policy, "")
+            labels = play_mode_labels()
+            glob = labels.get(self._library.settings.same_sound_policy, "")
             if mode is None:
-                self._mode_caption.setText(f"Predefinita · ora: {glob}")
+                self._mode_caption.setText(tr("Default · now: {mode}", mode=glob))
             else:
-                self._mode_caption.setText(f"{PLAY_MODE_LABELS.get(mode, mode)} · globale: {glob}")
+                self._mode_caption.setText(tr("{mode} · global: {global_mode}",
+                                              mode=labels.get(mode, mode), global_mode=glob))
             so = getattr(s, "stop_others", None)
             self._stop_others.setCheckState(
                 Qt.PartiallyChecked if so is None else (Qt.Checked if so else Qt.Unchecked))
             glob_stop = self._library.settings.other_sounds_policy == "stop"
-            glob_txt = "ferma gli altri" if glob_stop else "sovrapponi"
-            self._stop_hint.setText(f"Segue il globale: {glob_txt}" if so is None
-                                    else f"Personalizzato · globale: {glob_txt}")
+            glob_txt = tr("stop the others") if glob_stop else tr("overlap")
+            self._stop_hint.setText(tr("Follows global: {policy}", policy=glob_txt) if so is None
+                                    else tr("Custom · global: {policy}", policy=glob_txt))
             self._loop.setChecked(bool(getattr(s, "loop", False)))
             for field, row in self._hk_rows.items():
                 row.set_hotkey(getattr(s, field, None), reset_message=force_name)
@@ -715,16 +740,16 @@ class DetailPanel(QFrame):
         hk = self._hk
         if not hk.available():
             self._hk_notice.set_notice(
-                UNAVAILABLE_TEXT, None,
-                "Il servizio delle scorciatoie globali di KDE non è raggiungibile. I tasti assegnati "
-                "vengono salvati e si attiveranno quando sarà disponibile.")
+                tr("Global shortcuts are not available on this system"), None,
+                tr("The KDE global shortcuts service can't be reached. Assigned shortcuts "
+                   "are saved and will work as soon as it's available."))
         elif not hk.enabled():
-            self._hk_notice.set_notice("Scorciatoie disattivate", "Attiva",
-                                       "Le scorciatoie globali sono disattivate per tutti i suoni.")
+            self._hk_notice.set_notice(tr("Global shortcuts are off"), tr("Turn on"),
+                                       tr("Global shortcuts are turned off for all sounds."))
         else:
             failed = hk.failed_bindings()
             lines = []
-            for action, label in ((f"play/{self._id}", "Riproduci"), (f"stop/{self._id}", "Ferma")):
+            for action, label in ((f"play/{self._id}", tr("Play")), (f"stop/{self._id}", tr("Stop"))):
                 reason = failed.get(action)
                 if reason:
                     lines.append(f"{label}: {reason}")
@@ -761,7 +786,7 @@ class DetailPanel(QFrame):
         fm = self._info.fontMetrics()
         self._info.setText(fm.elidedText(text, Qt.ElideMiddle, self.WIDTH - 48))
         missing = not os.path.isfile(s.path)
-        self._info.setToolTip(s.path + ("\n(file non trovato)" if missing else ""))
+        self._info.setToolTip(s.path + ("\n" + tr("(file not found)") if missing else ""))
         self._info.setStyleSheet(f"color: {theme.WARNING};" if missing else "")
 
     def _update_play_button(self) -> None:
@@ -771,7 +796,7 @@ class DetailPanel(QFrame):
                 playing = self._engine.is_playing(self._id)
             except Exception:
                 playing = False
-        self._play.setText("Ferma" if playing else "Riproduci")
+        self._play.setText(tr("Stop") if playing else tr("Play"))
         self._play.setIcon(symbol_icon("stop" if playing else "play", theme.ACCENT_TEXT))
 
     def _on_playing_changed(self, sound_id: str, _playing: bool) -> None:
@@ -787,7 +812,7 @@ class DetailPanel(QFrame):
         try:
             self._library.update_sound(self._id, **fields)
         except (KeyError, ValueError, TypeError) as exc:
-            self.message.emit(f"Impossibile salvare: {exc}", "error")
+            self.message.emit(tr("Couldn't save: {error}", error=exc), "error")
             self.refresh()
 
     def _on_stop_others(self, state) -> None:
@@ -830,7 +855,7 @@ class DetailPanel(QFrame):
         try:
             self._library.set_icon(self._id, path)
         except (KeyError, ValueError, OSError) as exc:
-            self.message.emit(f"Icona non valida: {exc}", "error")
+            self.message.emit(tr("Invalid icon: {error}", error=exc), "error")
 
     def _delete_sound(self) -> None:
         s = self._library.get(self._id) if self._id else None
@@ -931,35 +956,36 @@ def _power_pixmap(size: int, color: str, dpr: float):
 
 
 class StartupCard(_Card):
-    """Settings card "Avvio": start at login (XDG autostart file), start minimized, close to tray."""
+    """Settings card "Startup": start at login (XDG autostart file), start minimized, close to tray."""
 
     message = Signal(str, str)   # text, level (toast)
     _INDENT = ToggleSwitch.TRACK_W + 9   # align hints with the switch labels
 
     def __init__(self, controller: OutputController, parent=None):
-        super().__init__("auto", "Avvio",
-                         "Avvia la soundboard insieme al sistema e tienila pronta nell'area di notifica.",
+        super().__init__("auto", tr("Startup"),
+                         tr("Start the soundboard with your system and keep it ready in the "
+                            "notification area."),
                          parent)
         for lb in self.findChildren(QLabel):   # the header icon: use a power symbol
             if not lb.pixmap().isNull():
                 lb.setPixmap(_power_pixmap(22, theme.ACCENT, self.devicePixelRatioF()))
                 break
         self._c = controller
-        self.autostart_switch = ToggleSwitch("Avvia all'accesso")
-        self.autostart_switch.setToolTip("Avvia la soundboard quando accedi al computer")
-        self.minimized_switch = ToggleSwitch("All'avvio automatico resta nell'area di notifica")
-        self.minimized_switch.setToolTip("All'accesso compare solo l'icona, senza aprire la finestra")
-        self.tray_switch = ToggleSwitch("Chiudendo la finestra resta attiva nell'area di notifica")
-        self.tray_switch.setToolTip("Chiudere la finestra non chiude la soundboard: usa Esci dal menu "
-                                    "dell'icona (o Ctrl+Q)")
-        hint = QLabel("Le scorciatoie globali funzionano solo mentre la soundboard è in esecuzione. "
-                      "Per chiuderla del tutto usa Esci dal menu dell'icona o Ctrl+Q.")
+        self.autostart_switch = ToggleSwitch(tr("Start at login"))
+        self.autostart_switch.setToolTip(tr("Start the soundboard when you log in"))
+        self.minimized_switch = ToggleSwitch(tr("When started at login, stay in the notification area"))
+        self.minimized_switch.setToolTip(tr("At login only the icon appears, without opening the window"))
+        self.tray_switch = ToggleSwitch(tr("Keep running in the notification area when the window is closed"))
+        self.tray_switch.setToolTip(tr("Closing the window doesn't quit the soundboard: use Quit in the "
+                                       "icon menu (or Ctrl+Q)"))
+        hint = QLabel(tr("Global shortcuts only work while the soundboard is running. "
+                         "To quit it completely, use Quit in the icon menu or Ctrl+Q."))
         hint.setObjectName("hint")
         hint.setWordWrap(True)
         hint.setContentsMargins(self._INDENT, 0, 0, 0)
-        self.no_tray = QLabel("L'area di notifica non è disponibile su questo desktop: la soundboard "
-                              "non può restare attiva senza finestra, quindi chiudendo la finestra "
-                              "si chiude.")
+        self.no_tray = QLabel(tr("The notification area isn't available on this desktop: the soundboard "
+                                 "can't keep running without a window, so closing the window "
+                                 "quits it."))
         self.no_tray.setObjectName("hint")
         self.no_tray.setStyleSheet(f"color: {theme.WARNING};")
         self.no_tray.setWordWrap(True)
@@ -992,7 +1018,7 @@ class StartupCard(_Card):
         try:
             autostart.set_enabled(on)
         except OSError as exc:
-            self.message.emit(f"Impossibile modificare l'avvio automatico: {exc}", "error")
+            self.message.emit(tr("Couldn't change start at login: {error}", error=exc), "error")
         self.sync()
 
     def sync(self) -> None:
@@ -1008,6 +1034,114 @@ class StartupCard(_Card):
     def showEvent(self, e):
         super().showEvent(e)
         self.sync()   # the autostart file may have changed outside the app
+
+
+def _globe_pixmap(size: int, color: str, dpr: float):
+    """Globe symbol in the ui/icons.py style (24x24 grid, round 1.9 px strokes)."""
+    from PySide6.QtCore import QPointF
+    from PySide6.QtGui import QPen, QPixmap
+    side = max(1, int(round(size * dpr)))
+    pm = QPixmap(side, side)
+    pm.fill(Qt.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.Antialiasing, True)
+    p.scale(side / 24.0, side / 24.0)
+    pen = QPen(QColor(color), 1.9)
+    pen.setCapStyle(Qt.RoundCap)
+    p.setPen(pen)
+    p.setBrush(Qt.NoBrush)
+    p.drawEllipse(QPointF(12, 12), 8.8, 8.8)
+    p.drawEllipse(QPointF(12, 12), 3.9, 8.8)
+    p.drawLine(QPointF(3.6, 9), QPointF(20.4, 9))
+    p.drawLine(QPointF(3.6, 15), QPointF(20.4, 15))
+    p.end()
+    pm.setDevicePixelRatio(dpr)
+    return pm
+
+
+class LanguageCard(_Card):
+    """Settings card "Language": interface language (Settings.language), applied after a restart.
+
+    Changing it shows a notice with "Restart now", which calls the top-level window's
+    ``restart_hook`` (set by app.py); without that hook only the notice is shown."""
+
+    def __init__(self, controller: OutputController, parent=None):
+        title = tr("Language")
+        if title != "Language":   # findable even by someone who can't read the current language
+            title = f"{title} · Language"
+        super().__init__("auto", title,
+                         tr("Language of menus, buttons and messages. It changes when you restart "
+                            "the app."), parent)
+        for lb in self.findChildren(QLabel):   # the header icon: use a globe
+            if not lb.pixmap().isNull():
+                lb.setPixmap(_globe_pixmap(22, theme.ACCENT, self.devicePixelRatioF()))
+                break
+        self._c = controller
+        self._changed = False
+        self.combo = QComboBox()
+        self.combo.setMinimumWidth(200)
+        self.combo.setMaximumWidth(320)
+        auto_name = i18n.LANGUAGES.get(i18n.system_language(), i18n.LANGUAGES["en"])
+        self.combo.addItem(tr("Automatic ({language})", language=auto_name), "auto")
+        self.combo.setItemData(0, tr("Follow the language of the desktop"), Qt.ToolTipRole)
+        for code, name in i18n.LANGUAGES.items():   # each name in its own language
+            self.combo.addItem(name, code)
+        row = _row(tr("Interface language"), self.combo)
+        row.addStretch(1)
+        row.setStretch(1, 0)
+        self.body.addLayout(row)
+
+        self.notice = _Notice(color=theme.ACCENT, symbol="restart")
+        self.notice.link.clicked.connect(self._restart)
+        notice_row = QHBoxLayout()
+        notice_row.setContentsMargins(162, 0, 0, 0)
+        notice_row.addWidget(self.notice, 1)
+        self.body.addLayout(notice_row)
+
+        self.combo.activated.connect(self._on_activated)
+        controller.changed.connect(self.sync)
+        self.sync()
+
+    @staticmethod
+    def _effective(setting: str | None) -> str:
+        """Language a Settings.language value gives at the next start (desktop locale for auto)."""
+        return setting if setting in i18n.LANGUAGES else i18n.system_language()
+
+    def _restart_hook(self):
+        hook = getattr(self.window(), "restart_hook", None)
+        return hook if callable(hook) else None
+
+    def _on_activated(self, index: int) -> None:
+        value = self.combo.itemData(index)
+        if value not in i18n.LANGUAGE_SETTINGS or value == self._c.settings.language:
+            return
+        self._changed = True
+        self._c.library.update_settings(language=value)
+        self.sync()
+
+    def _restart(self) -> None:
+        hook = self._restart_hook()
+        if hook is not None:
+            hook()
+
+    def restart_needed(self) -> bool:
+        return self._changed and self._effective(self._c.settings.language) != i18n.current()
+
+    def sync(self) -> None:
+        value = getattr(self._c.settings, "language", "auto")
+        i = self.combo.findData(value if value in i18n.LANGUAGE_SETTINGS else "auto")
+        self.combo.blockSignals(True)
+        self.combo.setCurrentIndex(max(0, i))
+        self.combo.blockSignals(False)
+        if self.restart_needed():
+            self.notice.set_notice(tr("Restart {app} to apply the new language", app=APP_NAME),
+                                   tr("Restart now") if self._restart_hook() else None)
+        else:
+            self.notice.set_notice(None)
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        self.sync()   # the restart hook is attached to the window after the page is built
 
 
 class SettingsPage(QFrame):
@@ -1039,34 +1173,35 @@ class SettingsPage(QFrame):
         col = QVBoxLayout(col_w)
         col.setContentsMargins(0, 0, 0, 0)
         col.setSpacing(16)
-        title = QLabel("Impostazioni")
+        title = QLabel(tr("Settings"))
         title.setObjectName("pageTitle")
         col.addWidget(title)
         col.addSpacing(4)
 
         # --- Tu
-        you = _Card("headphones", "Tu", "Senti i suoni anche tu, sul dispositivo che preferisci.")
-        self.monitor_switch = ToggleSwitch("Ascoltami")
+        you = _Card("headphones", tr("You"), tr("Hear the sounds yourself, on the device you prefer."))
+        self.monitor_switch = ToggleSwitch(tr("Hear myself"))
         you.body.addWidget(self.monitor_switch)
         self.monitor_combo = QComboBox()
         self.monitor_combo.setMinimumWidth(200)
-        you.body.addLayout(_row("Dispositivo di uscita", self.monitor_combo))
+        you.body.addLayout(_row(tr("Output device"), self.monitor_combo))
         self.monitor_vol = VolumeSlider()
         self.monitor_pct = QLabel()
         self.monitor_pct.setObjectName("percent")
         self.monitor_pct.setFixedWidth(40)
-        you.body.addLayout(_row("Volume", self.monitor_vol, self.monitor_pct))
+        you.body.addLayout(_row(tr("Volume"), self.monitor_vol, self.monitor_pct))
         col.addWidget(you)
 
         # --- Mic
-        mic = _Card("mic", "Microfono", "Fai sentire i suoni a chi ti ascolta su Discord, OBS e simili.")
-        self.mic_switch = ToggleSwitch("Suona nel microfono")
+        mic = _Card("mic", tr("Microphone"),
+                    tr("Let the people listening to you on Discord, OBS and similar apps hear the sounds."))
+        self.mic_switch = ToggleSwitch(tr("Play into microphone"))
         mic.body.addWidget(self.mic_switch)
         self.mic_combo = QComboBox()
         self.mic_combo.setMinimumWidth(200)
-        self.mic_combo.setToolTip(MIC_HINT)
-        mic.body.addLayout(_row("Sorgente microfono", self.mic_combo))
-        hint = QLabel(MIC_HINT)
+        self.mic_combo.setToolTip(mic_hint())
+        mic.body.addLayout(_row(tr("Recording source"), self.mic_combo))
+        hint = QLabel(mic_hint())
         hint.setObjectName("hint")
         hint.setWordWrap(True)
         hint.setContentsMargins(162, 0, 0, 0)
@@ -1075,33 +1210,35 @@ class SettingsPage(QFrame):
         self.mic_pct = QLabel()
         self.mic_pct.setObjectName("percent")
         self.mic_pct.setFixedWidth(40)
-        mic.body.addLayout(_row("Volume", self.mic_vol, self.mic_pct))
+        mic.body.addLayout(_row(tr("Volume"), self.mic_vol, self.mic_pct))
         self.mic_status = StatusLabel()
-        mic.body.addLayout(_row("Stato", self.mic_status))
+        mic.body.addLayout(_row(tr("Status"), self.mic_status))
         col.addWidget(mic)
 
         # --- Playback policies
-        play = _Card("restart", "Riproduzione",
-                     "Comportamento predefinito; ogni suono può sovrascriverlo nel pannello dei dettagli.")
-        self.other_seg = Segmented([("overlap", "Sovrapponi", OTHER_POLICY_OPTIONS[0][2]),
-                                    ("stop", "Ferma gli altri", OTHER_POLICY_OPTIONS[1][2])], large=True)
-        r1 = _row("Avviando un suono", self.other_seg)
+        play = _Card("restart", tr("Playback"),
+                     tr("Default behavior; each sound can override it in the details panel."))
+        other = other_policy_options()
+        self.other_seg = Segmented([("overlap", tr("Overlap"), other[0][2]),
+                                    ("stop", tr("Stop others"), other[1][2])], large=True)
+        r1 = _row(tr("Starting a sound"), self.other_seg)
         r1.addStretch(1)
         r1.setStretch(1, 0)
         play.body.addLayout(r1)
-        h1 = QLabel("Cosa succede ai suoni già in riproduzione quando ne avvii un altro.")
+        h1 = QLabel(tr("What happens to the sounds already playing when you start another one."))
         h1.setObjectName("hint")
         h1.setContentsMargins(162, 0, 0, 4)
         h1.setWordWrap(True)
         play.body.addWidget(h1)
-        self.same_seg = Segmented([("overlap", "Sovrapponi", SAME_POLICY_OPTIONS[0][2]),
-                                   ("restart", "Riavvia", SAME_POLICY_OPTIONS[1][2]),
-                                   ("stop", "Avvia/ferma", SAME_POLICY_OPTIONS[2][2])], large=True)
-        r2 = _row("Stesso suono", self.same_seg)
+        same = same_policy_options()
+        self.same_seg = Segmented([("overlap", tr("Overlap"), same[0][2]),
+                                   ("restart", tr("Restart"), same[1][2]),
+                                   ("stop", tr("Play/stop"), same[2][2])], large=True)
+        r2 = _row(tr("Same sound"), self.same_seg)
         r2.addStretch(1)
         r2.setStretch(1, 0)
         play.body.addLayout(r2)
-        h2 = QLabel("Cosa succede riproducendo un suono che sta già suonando.")
+        h2 = QLabel(tr("What happens when you play a sound that is already playing."))
         h2.setObjectName("hint")
         h2.setContentsMargins(162, 0, 0, 0)
         h2.setWordWrap(True)
@@ -1109,26 +1246,26 @@ class SettingsPage(QFrame):
         col.addWidget(play)
 
         # --- Global hotkeys
-        keys = _Card("keyboard", "Scorciatoie",
-                     "Riproduci e ferma i suoni con un tasto. I tasti dei singoli suoni si assegnano "
-                     "nel pannello dei dettagli.")
-        self.hk_switch = ToggleSwitch("Scorciatoie globali attive")
-        self.hk_switch.setToolTip("Disattivale per liberare i tasti senza perdere le assegnazioni")
+        keys = _Card("keyboard", tr("Shortcuts"),
+                     tr("Play and stop sounds with a key. Shortcuts for single sounds are assigned "
+                        "in the details panel."))
+        self.hk_switch = ToggleSwitch(tr("Global shortcuts on"))
+        self.hk_switch.setToolTip(tr("Turn them off to free the keys without losing the assignments"))
         keys.body.addWidget(self.hk_switch)
-        self.hk_stop_all = HotkeyRow("Ferma tutto", self._hk, caption_width=150, spacing=12,
+        self.hk_stop_all = HotkeyRow(tr("Stop all"), self._hk, caption_width=150, spacing=12,
                                      max_edit_width=260)
-        self.hk_stop_all.caption.setToolTip("Tasto globale che ferma tutti i suoni")
+        self.hk_stop_all.caption.setToolTip(tr("Global shortcut that stops all sounds"))
         self.hk_stop_all.edit.set_checker(
             lambda key: self._hk.check(key, ("settings", "hotkey_stop_all")))
         keys.body.addWidget(self.hk_stop_all)
-        h4 = QLabel("Funzionano anche quando la soundboard non è in primo piano (ad esempio in gioco). "
-                    "Le trovi anche in Impostazioni di sistema → Scorciatoie.")
+        h4 = QLabel(tr("They also work when the soundboard is not in the foreground (for example "
+                       "in a game). You can also find them in System Settings → Shortcuts."))
         h4.setObjectName("hint")
         h4.setContentsMargins(162, 0, 0, 0)
         h4.setWordWrap(True)
         keys.body.addWidget(h4)
         self.hk_status = StatusLabel()
-        keys.body.addLayout(_row("Stato", self.hk_status))
+        keys.body.addLayout(_row(tr("Status"), self.hk_status))
         col.addWidget(keys)
 
         # --- Start at login / tray (soundboard/autostart.py, soundboard/tray.py)
@@ -1136,36 +1273,40 @@ class SettingsPage(QFrame):
         col.addWidget(self.startup)
 
         # --- Downloads from the web
-        dl = _Card("folder", "Download",
-                   "Cartella in cui vengono salvati i suoni scaricati dal web.")
+        dl = _Card("folder", tr("Downloads"),
+                   tr("Folder where sounds downloaded from the web are saved."))
         self.dl_path = _ElidedLabel()
-        dl.body.addLayout(_row("Cartella", self.dl_path))
+        dl.body.addLayout(_row(tr("Folder"), self.dl_path))
         btns = QHBoxLayout()
         btns.setSpacing(8)
         btns.setContentsMargins(162, 0, 0, 0)
-        self.dl_change = QPushButton("Cambia…")
+        self.dl_change = QPushButton(tr("Change…"))
         self.dl_change.setCursor(Qt.PointingHandCursor)
-        self.dl_change.setToolTip("Scegli un'altra cartella per i suoni scaricati")
-        self.dl_open = QPushButton("Apri cartella")
+        self.dl_change.setToolTip(tr("Choose another folder for downloaded sounds"))
+        self.dl_open = QPushButton(tr("Open folder"))
         self.dl_open.setIcon(symbol_icon("folder", theme.TEXT))
         self.dl_open.setIconSize(QSize(16, 16))
         self.dl_open.setCursor(Qt.PointingHandCursor)
-        self.dl_reset = QPushButton("Predefinita")
+        self.dl_reset = QPushButton(tr("Default"))
         self.dl_reset.setCursor(Qt.PointingHandCursor)
-        self.dl_reset.setToolTip(f"Torna alla cartella predefinita ({default_download_dir()})")
+        self.dl_reset.setToolTip(tr("Go back to the default folder ({path})", path=default_download_dir()))
         btns.addWidget(self.dl_change)
         btns.addWidget(self.dl_open)
         btns.addWidget(self.dl_reset)
         btns.addStretch(1)
         dl.body.addLayout(btns)
-        h3 = QLabel("I suoni aggiunti con «Aggiungi a Soundpad» su siti come uwupad.me, o trascinando "
-                    "nella finestra un link a un file audio, vengono scaricati in questa cartella e "
-                    "aggiunti alla libreria.")
+        h3 = QLabel(tr("Sounds added with “Add to Soundpad” on sites like uwupad.me, or by dragging "
+                       "a link to an audio file into the window, are downloaded to this folder and "
+                       "added to the library."))
         h3.setObjectName("hint")
         h3.setContentsMargins(162, 0, 0, 0)
         h3.setWordWrap(True)
         dl.body.addWidget(h3)
         col.addWidget(dl)
+
+        # --- Interface language (applied at the next start)
+        self.language = LanguageCard(controller)
+        col.addWidget(self.language)
         col.addStretch(1)
 
         # wiring
@@ -1210,7 +1351,7 @@ class SettingsPage(QFrame):
     def _choose_download_dir(self) -> None:
         start = self._c.download_dir()
         path = QFileDialog.getExistingDirectory(
-            self, "Cartella dei download", str(start if start.is_dir() else start.parent))
+            self, tr("Downloads folder"), str(start if start.is_dir() else start.parent))
         if path:
             self._c.set_download_dir(path)
 
@@ -1231,7 +1372,7 @@ class SettingsPage(QFrame):
             self.monitor_combo.addItem(desc, dev_id)
             found = found or dev_id == s.monitor_device
         if not found and s.monitor_device:
-            self.monitor_combo.addItem(f"{s.monitor_device} (non disponibile)", s.monitor_device)
+            self.monitor_combo.addItem(tr("{name} (unavailable)", name=s.monitor_device), s.monitor_device)
         self.monitor_combo.blockSignals(False)
 
         self.mic_combo.blockSignals(True)
@@ -1242,9 +1383,9 @@ class SettingsPage(QFrame):
             self.mic_combo.setItemData(self.mic_combo.count() - 1, src.name, Qt.ToolTipRole)
             found = found or src.name == s.mic_source
         if not found and s.mic_source:
-            self.mic_combo.addItem(f"{s.mic_source} (non disponibile)", s.mic_source)
+            self.mic_combo.addItem(tr("{name} (unavailable)", name=s.mic_source), s.mic_source)
         if self.mic_combo.count() == 0:
-            self.mic_combo.addItem("Nessuna sorgente trovata", None)
+            self.mic_combo.addItem(tr("No sources found"), None)
         self.mic_combo.blockSignals(False)
         self.sync()
 

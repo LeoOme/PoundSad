@@ -32,9 +32,10 @@ from PySide6.QtWidgets import (
     QToolTip,
 )
 
+from ..i18n import tr
 from . import theme
-from .hotkey_edit import PLACEHOLDER as HOTKEY_PLACEHOLDER
 from .hotkey_edit import hotkey_display, hotkey_parts, keycap_font, keycaps_width, paint_keycaps
+from .hotkey_edit import placeholder_text as hotkey_placeholder
 from .icons import SoundIconCache, draw_symbol
 
 MIME_SOUND_ID = "application/x-soundboard-sound-id"
@@ -106,8 +107,8 @@ class SoundModel(QAbstractListModel):
             head = f"{s.name}  ·  {dur}" if dur else s.name
             hk = hotkey_display(getattr(s, "hotkey_play", None))
             if hk:
-                head += f"\nScorciatoia: {hk}"
-            return f"{head}\nDoppio clic per riprodurre"
+                head += "\n" + tr("Shortcut: {shortcut}", shortcut=hk)
+            return head + "\n" + tr("Double-click to play")
         return None
 
     def flags(self, index):
@@ -299,7 +300,7 @@ class GridDelegate(QStyledItemDelegate):
         """(text, is_placeholder): the play hotkey, or the "add a hotkey" placeholder."""
         sound = index.data(SoundRole)
         hk = hotkey_display(getattr(sound, "hotkey_play", None)) if sound is not None else ""
-        return (hk, False) if hk else (HOTKEY_PLACEHOLDER, True)
+        return (hk, False) if hk else (hotkey_placeholder(), True)
 
     @staticmethod
     def sub_font(base: QFont) -> QFont:
@@ -767,8 +768,8 @@ class SoundView(QListView):
             if sid:
                 s = self._source.sound_at(self._source.row_of(sid))
                 has = bool(s is not None and getattr(s, "hotkey_play", None))
-                QToolTip.showText(e.globalPos(), "Clic per cambiare la scorciatoia" if has
-                                  else "Clic per assegnare una scorciatoia", self.viewport())
+                QToolTip.showText(e.globalPos(), tr("Click to change the shortcut") if has
+                                  else tr("Click to assign a shortcut"), self.viewport())
                 return True
         return super().viewportEvent(e)
 

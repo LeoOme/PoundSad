@@ -22,6 +22,8 @@ from array import array
 
 from PySide6.QtCore import QObject, QProcess, QTimer, Signal
 
+from .i18n import tr
+
 WAVEFORM_BUCKETS = 2000
 WAVEFORM_RATE = 8000
 FINE = 32                    # samples per fine bucket (4 ms at 8 kHz)
@@ -65,7 +67,7 @@ class WaveformLoader(QObject):
     load is emitted."""
 
     ready = Signal(object, int)     # peaks: list[(min, max)] in -1..1, duration_ms
-    failed = Signal(str)            # Italian message
+    failed = Signal(str)            # translated message
 
     def __init__(self, parent=None, buckets: int = WAVEFORM_BUCKETS):
         super().__init__(parent)
@@ -98,7 +100,7 @@ class WaveformLoader(QObject):
         self._timeout.start(TIMEOUT_MS)
         if not self._path or not os.path.isfile(self._path):
             QTimer.singleShot(0, self, lambda p=self._path: self._fail_if_current(
-                p, f"File audio non trovato: {p}"))
+                p, tr("Audio file not found: {path}", path=p)))
             return
         proc = QProcess(self)
         self._proc = proc
@@ -170,11 +172,11 @@ class WaveformLoader(QObject):
         if self._proc is None or not self._active:
             return
         if self._proc.error() == QProcess.ProcessError.FailedToStart:
-            self._fail("Impossibile leggere la forma d'onda: ffmpeg non disponibile")
+            self._fail(tr("Couldn't read the waveform: ffmpeg not available"))
 
     def _on_timeout(self) -> None:
         if self._active:
-            self._fail("Lettura della forma d'onda troppo lenta, annullata")
+            self._fail(tr("Reading the waveform is too slow, canceled"))
 
     # ------------------------------------------------------------------ reduction
     def _reduce_some(self) -> None:
@@ -192,7 +194,7 @@ class WaveformLoader(QObject):
                 elif self._samples:
                     self._samples = array("h")
                 if self._n > MAX_SAMPLES:
-                    self._fail("Il file è troppo lungo per la forma d'onda")
+                    self._fail(tr("The file is too long for the waveform"))
                     return
                 if self._carry:
                     chunk = self._carry + chunk
@@ -208,16 +210,16 @@ class WaveformLoader(QObject):
             if self._proc_done:
                 self._complete()
         except Exception as exc:  # never let exceptions escape into Qt
-            self._fail(f"Errore nella lettura della forma d'onda: {exc}")
+            self._fail(tr("Error reading the waveform: {error}", error=exc))
 
     def _complete(self) -> None:
         n = self._n
         if not self._exit_ok or n == 0:
             name = os.path.basename(self._path)
             if self._exit_ok or os.path.splitext(name)[1].lower() in _VIDEO_EXTS:
-                msg = f"Il file non contiene una traccia audio leggibile: {name}"
+                msg = tr("The file has no readable audio track: {name}", name=name)
             else:
-                msg = f"Impossibile leggere la forma d'onda di {name}"
+                msg = tr("Couldn't read the waveform of {name}", name=name)
             self._fail(msg)
             return
         if self._carry:

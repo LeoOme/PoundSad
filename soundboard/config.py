@@ -19,6 +19,8 @@ from pathlib import Path
 from PySide6.QtCore import QCoreApplication, QObject, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QImage, QImageReader, QKeySequence
 
+from .i18n import tr
+
 SUPPORTED_AUDIO_EXTS = {".mp3", ".wav", ".ogg", ".oga", ".opus", ".flac", ".m4a", ".aac", ".webm",
                         ".wma", ".aiff", ".aif", ".mka", ".ac3"}
 # Videos are accepted too: only their audio track is decoded and played.
@@ -90,7 +92,7 @@ class Settings:
     window_geometry: str | None = None   # base64 of QMainWindow.saveGeometry()
     download_dir: str | None = None      # web downloads; None = <Music folder>/soundboard
     hotkeys_enabled: bool = True         # master switch for all global hotkeys
-    hotkey_stop_all: str | None = None   # global hotkey for "Ferma tutto"
+    hotkey_stop_all: str | None = None   # global hotkey for "Stop all"
     start_minimized: bool = True         # when started at login: only the tray icon, no window
     close_to_tray: bool = True           # closing the window keeps the app (and hotkeys) running
     language: str = "auto"               # "auto" (desktop locale) | "it" | "en"; applied at restart
@@ -138,23 +140,24 @@ MAX_FADE_MS = 30_000
 
 
 def _edit_value(key: str, value, current):
-    """Validate one edit field; raises ValueError (Italian)."""
+    """Validate one edit field; raises ValueError (translated message)."""
     if key == "normalize":
         if not isinstance(value, bool):
-            raise ValueError(f"Valore non valido per normalize: {value!r} (atteso booleano)")
+            raise ValueError(tr("Invalid value for {field}: {value} (expected a boolean)",
+                                 field="normalize", value=repr(value)))
         return value
     if key == "gain_db":
         if isinstance(value, bool) or not isinstance(value, (int, float)) or value != value:
-            raise ValueError(f"Amplificazione non valida: {value!r}")
+            raise ValueError(tr("Invalid gain: {value}", value=repr(value)))
         lo, hi = EDIT_GAIN_RANGE
         return round(min(hi, max(lo, float(value))), 2)
     if key == "trim_end_ms" and value is None:
         return None
     if isinstance(value, bool) or not isinstance(value, (int, float)) or value != value:
-        raise ValueError(f"Valore non valido per {key}: {value!r}")
+        raise ValueError(tr("Invalid value for {field}: {value}", field=key, value=repr(value)))
     v = int(round(value))
     if v < 0:
-        raise ValueError(f"Valore non valido per {key}: non può essere negativo")
+        raise ValueError(tr("Invalid value for {field}: it can't be negative", field=key))
     if key in ("fade_in_ms", "fade_out_ms"):
         v = min(v, MAX_FADE_MS)
     return v
@@ -184,19 +187,19 @@ def normalize_hotkey(value) -> str | None:
     if value is None:
         return None
     if not isinstance(value, str):
-        raise ValueError(f"Scorciatoia non valida: {value!r}")
+        raise ValueError(tr("Invalid shortcut: {value}", value=repr(value)))
     text = value.strip()
     if not text:
         return None
     seq = QKeySequence.fromString(text, QKeySequence.SequenceFormat.PortableText)
     if seq.isEmpty():
-        raise ValueError(f"Scorciatoia non valida: {value!r}")
+        raise ValueError(tr("Invalid shortcut: {value}", value=repr(value)))
     if seq.count() != 1:
-        raise ValueError("Usa una sola combinazione di tasti (es. Alt+F12), non una sequenza")
+        raise ValueError(tr("Use a single key combination (e.g. Alt+F12), not a sequence"))
     key = seq[0].key()
     if key in (Qt.Key.Key_unknown, Qt.Key.Key_Control, Qt.Key.Key_Shift, Qt.Key.Key_Alt,
                Qt.Key.Key_Meta, Qt.Key.Key_AltGr):
-        raise ValueError("La scorciatoia deve includere un tasto oltre ai modificatori")
+        raise ValueError(tr("The shortcut must include a key besides the modifiers"))
     return seq.toString(QKeySequence.SequenceFormat.PortableText)
 
 
@@ -207,19 +210,22 @@ def _coerce_setting(name: str, value, *, strict: bool):
         if value in _ENUM_FIELDS[name]:
             return value
         if strict:
-            raise ValueError(f"Valore non valido per {name}: {value!r} "
-                             f"(ammessi: {', '.join(_ENUM_FIELDS[name])})")
+            raise ValueError(tr("Invalid value for {field}: {value} (allowed: {allowed})",
+                             field=name, value=repr(value),
+                             allowed=", ".join(_ENUM_FIELDS[name])))
         return default
     if name in _BOOL_FIELDS:
         if isinstance(value, bool):
             return value
         if strict:
-            raise ValueError(f"Valore non valido per {name}: {value!r} (atteso booleano)")
+            raise ValueError(tr("Invalid value for {field}: {value} (expected a boolean)",
+                             field=name, value=repr(value)))
         return default
     if name in _VOLUME_FIELDS:
         if isinstance(value, bool) or not isinstance(value, (int, float)):
             if strict:
-                raise ValueError(f"Valore non valido per {name}: {value!r} (atteso numero 0..1)")
+                raise ValueError(tr("Invalid value for {field}: {value} (expected a number 0..1)",
+                                 field=name, value=repr(value)))
             return default
         return _clamp_volume(value, default)
     if name == "hotkey_stop_all":
@@ -234,15 +240,17 @@ def _coerce_setting(name: str, value, *, strict: bool):
         if os.path.isabs(expanded):
             return os.path.normpath(expanded)
         if strict:
-            raise ValueError(f"La cartella dei download deve essere un percorso assoluto: {value!r}")
+            raise ValueError(tr("The download folder must be an absolute path: {value}",
+                             value=repr(value)))
         return default
     if name in _OPT_STR_FIELDS:
         if value is None or isinstance(value, str):
             return value if value != "" else None
         if strict:
-            raise ValueError(f"Valore non valido per {name}: {value!r} (attesa stringa o None)")
+            raise ValueError(tr("Invalid value for {field}: {value} (expected a string or None)",
+                             field=name, value=repr(value)))
         return default
-    raise ValueError(f"Impostazione sconosciuta: {name}")
+    raise ValueError(tr("Unknown setting: {name}", name=name))
 
 
 _SETTINGS_FIELDS = tuple(f.name for f in dataclasses.fields(Settings))
@@ -315,13 +323,13 @@ class Library(QObject):
     @staticmethod
     def _validate_audio_path(path: str) -> str:
         if not isinstance(path, str) or not path:
-            raise ValueError("Percorso del file audio non valido")
+            raise ValueError(tr("Invalid audio file path"))
         p = os.path.abspath(os.path.expanduser(path))
         if not os.path.isfile(p):
-            raise ValueError(f"File audio non trovato: {p}")
+            raise ValueError(tr("Audio file not found: {path}", path=p))
         ext = os.path.splitext(p)[1].lower()
         if ext not in SUPPORTED_MEDIA_EXTS:
-            raise ValueError(f"Formato non supportato: {ext or '(nessuna estensione)'}")
+            raise ValueError(tr("Unsupported format: {ext}", ext=ext or tr("(no extension)")))
         return p
 
     def add_sound(self, path: str, name: str | None = None) -> Sound:
@@ -340,44 +348,45 @@ class Library(QObject):
             if key == "name":
                 value = str(value).strip()
                 if not value:
-                    raise ValueError("Il nome non può essere vuoto")
+                    raise ValueError(tr("The name can't be empty"))
                 new.name = value
             elif key == "path":
                 new.path = self._validate_audio_path(value)
             elif key == "volume":
                 if isinstance(value, bool) or not isinstance(value, (int, float)):
-                    raise ValueError(f"Volume non valido: {value!r}")
+                    raise ValueError(tr("Invalid volume: {value}", value=repr(value)))
                 new.volume = _clamp_volume(value, s.volume)
             elif key == "play_mode":
                 if value is not None and value not in SAME_SOUND_POLICIES:
-                    raise ValueError(f"Modalità di riproduzione non valida: {value!r} "
-                                     f"(ammesse: None, {', '.join(SAME_SOUND_POLICIES)})")
+                    raise ValueError(tr("Invalid play mode: {value} (allowed: None, {allowed})",
+                                     value=repr(value), allowed=", ".join(SAME_SOUND_POLICIES)))
                 new.play_mode = value
             elif key == "stop_others":
                 if value is not None and not isinstance(value, bool):
-                    raise ValueError(f"Valore non valido per stop_others: {value!r} "
-                                     "(atteso None, True o False)")
+                    raise ValueError(tr("Invalid value for {field}: {value} (expected None, True or False)",
+                                     field="stop_others", value=repr(value)))
                 new.stop_others = value
             elif key == "loop":
                 if not isinstance(value, bool):
-                    raise ValueError(f"Valore non valido per loop: {value!r} (atteso booleano)")
+                    raise ValueError(tr("Invalid value for {field}: {value} (expected a boolean)",
+                                     field="loop", value=repr(value)))
                 new.loop = value
             elif key in ("hotkey_play", "hotkey_stop"):
                 setattr(new, key, normalize_hotkey(value))
             elif key in EDIT_FIELDS:
                 setattr(new, key, _edit_value(key, value, getattr(s, key)))
             else:
-                raise ValueError(f"Campo non modificabile: {key}")
+                raise ValueError(tr("Field can't be changed: {field}", field=key))
         for key in ("hotkey_play", "hotkey_stop"):
             hk = getattr(new, key)
             if hk is not None and hk != getattr(s, key):
                 owner = self.hotkey_owner(hk, exclude=(sound_id, key))
                 if owner is not None:
-                    raise ValueError(f"La scorciatoia {hk} è già usata da: {owner}")
+                    raise ValueError(tr("Shortcut {key} is already used by: {owner}", key=hk, owner=owner))
         if new.hotkey_play is not None and new.hotkey_play == new.hotkey_stop:
-            raise ValueError("Riproduci e Ferma non possono avere la stessa scorciatoia")
+            raise ValueError(tr("Play and Stop can't have the same shortcut"))
         if new.trim_end_ms is not None and new.trim_end_ms - new.trim_start_ms < 50:
-            raise ValueError("La parte da tenere deve durare almeno 50 ms")
+            raise ValueError(tr("The part to keep must be at least 50 ms long"))
         if new != s:
             for f in ("name", "path", "volume", "play_mode", "stop_others", "loop",
                       "hotkey_play", "hotkey_stop", *EDIT_FIELDS):
@@ -385,7 +394,7 @@ class Library(QObject):
             self._changed_sounds()
 
     def hotkey_owner(self, hotkey: str | None, exclude=None) -> str | None:
-        """Italian description of what already uses `hotkey` in this app, or None.
+        """Description (translated) of what already uses `hotkey` in this app, or None.
 
         `exclude` is (sound_id, field) or ("settings", "hotkey_stop_all") to skip the slot
         being edited."""
@@ -396,13 +405,15 @@ class Library(QObject):
         if hk is None:
             return None
         if exclude != ("settings", "hotkey_stop_all") and self.settings.hotkey_stop_all == hk:
-            return "Ferma tutto"
+            return tr("Stop all")
         for snd in self._sounds:
-            for field, label in (("hotkey_play", "riproduci"), ("hotkey_stop", "ferma")):
+            for field in ("hotkey_play", "hotkey_stop"):
                 if exclude == (snd.id, field):
                     continue
                 if getattr(snd, field) == hk:
-                    return f"«{snd.name}» ({label})"
+                    if field == "hotkey_play":
+                        return tr("«{name}» (play)", name=snd.name)
+                    return tr("«{name}» (stop)", name=snd.name)
         return None
 
     def effective_play_mode(self, sound_id: str) -> str:
@@ -434,7 +445,7 @@ class Library(QObject):
         tmp = target.with_name(f".{target.name}.tmp-{os.getpid()}")
         if not image.save(str(tmp), "PNG"):
             tmp.unlink(missing_ok=True)
-            raise ValueError("Impossibile salvare l'icona")
+            raise ValueError(tr("Couldn't save the icon"))
         os.replace(tmp, target)
         s.icon = str(target)
         self._changed_sounds()
@@ -442,10 +453,10 @@ class Library(QObject):
     @staticmethod
     def _load_icon_image(image_path: str) -> QImage:
         if not os.path.isfile(image_path):
-            raise ValueError(f"Immagine non trovata: {image_path}")
+            raise ValueError(tr("Image not found: {path}", path=image_path))
         ext = os.path.splitext(image_path)[1].lower()
         if ext not in SUPPORTED_IMAGE_EXTS:
-            raise ValueError(f"Formato immagine non supportato: {ext or '(nessuna estensione)'}")
+            raise ValueError(tr("Unsupported image format: {ext}", ext=ext or tr("(no extension)")))
         reader = QImageReader(image_path)
         reader.setAutoTransform(True)
         size = reader.size()
@@ -458,7 +469,7 @@ class Library(QObject):
                                                  _keep_aspect()))
         image = reader.read()
         if image.isNull():
-            raise ValueError(f"Impossibile caricare l'immagine: {reader.errorString()}")
+            raise ValueError(tr("Couldn't load the image: {error}", error=reader.errorString()))
         if image.width() > ICON_MAX_SIZE or image.height() > ICON_MAX_SIZE:
             image = image.scaled(ICON_MAX_SIZE, ICON_MAX_SIZE, _keep_aspect(), _smooth())
         return image
@@ -495,13 +506,14 @@ class Library(QObject):
         values = {}
         for key, value in fields.items():
             if key not in _SETTINGS_FIELDS:
-                raise ValueError(f"Impostazione sconosciuta: {key}")
+                raise ValueError(tr("Unknown setting: {name}", name=key))
             values[key] = _coerce_setting(key, value, strict=True)
             if key == "hotkey_stop_all" and values[key] is not None \
                     and values[key] != self.settings.hotkey_stop_all:
                 owner = self.hotkey_owner(values[key], exclude=("settings", "hotkey_stop_all"))
                 if owner is not None:
-                    raise ValueError(f"La scorciatoia {values[key]} è già usata da: {owner}")
+                    raise ValueError(tr("Shortcut {key} is already used by: {owner}",
+                                        key=values[key], owner=owner))
         new = dataclasses.replace(self.settings, **values)
         if new != self.settings:
             self.settings = new
@@ -530,7 +542,7 @@ class Library(QObject):
             self._write()
         except OSError as exc:
             self._dirty = True
-            print(f"soundboard: impossibile salvare la configurazione: {exc}")
+            print(f"soundboard: could not save the configuration: {exc}")
 
     def _to_json(self) -> dict:
         data = dict(self._extra)
@@ -622,9 +634,9 @@ class Library(QObject):
             n += 1
         try:
             os.replace(self._file, backup)
-            print(f"soundboard: configurazione illeggibile ({exc}); salvata in {backup}")
+            print(f"soundboard: unreadable configuration ({exc}); moved to {backup}")
         except OSError as err:
-            print(f"soundboard: configurazione illeggibile ({exc}); backup fallito: {err}")
+            print(f"soundboard: unreadable configuration ({exc}); backup failed: {err}")
         self._dirty = True
         self.flush()
 

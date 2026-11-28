@@ -23,17 +23,19 @@ from PySide6.QtWidgets import (
     QWidgetAction,
 )
 
+from .. import APP_NAME
 from ..config import SUPPORTED_IMAGE_EXTS, SUPPORTED_MEDIA_EXTS
+from ..i18n import tr
 from . import theme
 from .dialogs import EditSoundDialog, choose_audio_files, choose_image, confirm_delete
 from .hotkey_edit import HotkeyBridge, capture_active
 from .icons import SoundIconCache, draw_symbol, symbol_icon, symbol_pixmap
 from .panels import (
-    OTHER_POLICY_OPTIONS,
-    SAME_POLICY_OPTIONS,
     DetailPanel,
     OutputController,
     SettingsPage,
+    other_policy_options,
+    same_policy_options,
 )
 from .sound_views import SoundFilterProxy, SoundModel, SoundView
 from .widgets import (
@@ -141,7 +143,7 @@ class _EmptyState(QWidget):
         self._hint.setWordWrap(True)
         lay.addWidget(self._hint)
         lay.addSpacing(8)
-        self._button = QPushButton("Aggiungi suoni")
+        self._button = QPushButton(tr("Add sounds"))
         self._button.setObjectName("primary")
         self._button.setIcon(symbol_icon("plus", theme.ACCENT_TEXT))
         self._button.setCursor(Qt.PointingHandCursor)
@@ -154,13 +156,13 @@ class _EmptyState(QWidget):
         dpr = self.devicePixelRatioF()
         if mode == "empty":
             self._icon.setPixmap(self._badge("music", dpr))
-            self._title.setText("Nessun suono")
-            self._hint.setText("Trascina qui file audio o video, oppure premi Aggiungi suoni")
+            self._title.setText(tr("No sounds"))
+            self._hint.setText(tr("Drop audio or video files here, or press Add sounds"))
             self._button.show()
         else:
             self._icon.setPixmap(self._badge("search", dpr))
-            self._title.setText("Nessun risultato")
-            self._hint.setText(f"Nessun suono corrisponde a «{query}»")
+            self._title.setText(tr("No results"))
+            self._hint.setText(tr("No sound matches “{query}”", query=query))
             self._button.hide()
 
     @staticmethod
@@ -197,7 +199,7 @@ class _AppMark(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setFixedSize(42, 42)
-        self.setToolTip("Soundboard")
+        self.setToolTip(APP_NAME)
 
     def paintEvent(self, _e):
         p = QPainter(self)
@@ -217,20 +219,20 @@ class BottomBar(QWidget):
         lay.setContentsMargins(16, 0, 14, 2)
         lay.setSpacing(10)
 
-        self.monitor_switch = ToggleSwitch("Ascoltami")
-        self.monitor_switch.setToolTip("Senti i suoni anche tu (dispositivo nelle Impostazioni)")
+        self.monitor_switch = ToggleSwitch(tr("Hear myself"))
+        self.monitor_switch.setToolTip(tr("Hear the sounds yourself too (output device in Settings)"))
         self.monitor_vol = VolumeSlider(min_width=56, max_width=110)
-        self.monitor_vol.setToolTip("Volume per te")
+        self.monitor_vol.setToolTip(tr("Your volume"))
         lay.addWidget(self.monitor_switch)
         lay.addWidget(self.monitor_vol, 1)
         lay.addSpacing(6)
         lay.addWidget(vline())
         lay.addSpacing(6)
 
-        self.mic_switch = ToggleSwitch("Suona nel microfono")
-        self.mic_switch.setToolTip("Fai sentire i suoni a chi ti ascolta (Discord, OBS, …)")
+        self.mic_switch = ToggleSwitch(tr("Play into microphone"))
+        self.mic_switch.setToolTip(tr("Let the people listening to you hear the sounds (Discord, OBS, …)"))
         self.mic_vol = VolumeSlider(min_width=56, max_width=110)
-        self.mic_vol.setToolTip("Volume nel microfono")
+        self.mic_vol.setToolTip(tr("Microphone volume"))
         self.source_btn = DropButton("", "mic", max_text_width=150)
         self.source_menu = theme.prepare_menu(QMenu(self.source_btn))
         self.source_btn.setMenu(self.source_menu)
@@ -246,14 +248,14 @@ class BottomBar(QWidget):
         pl = QHBoxLayout(self.policies)
         pl.setContentsMargins(0, 0, 0, 0)
         pl.setSpacing(8)
-        cap1 = QLabel("Altri suoni")
+        cap1 = QLabel(tr("Other sounds"))
         cap1.setObjectName("caption")
-        cap1.setToolTip("Cosa succede ai suoni in riproduzione quando ne avvii un altro")
-        self.other_seg = Segmented(OTHER_POLICY_OPTIONS)
-        cap2 = QLabel("Stesso suono")
+        cap1.setToolTip(tr("What happens to the sounds already playing when you start another one"))
+        self.other_seg = Segmented(other_policy_options())
+        cap2 = QLabel(tr("Same sound"))
         cap2.setObjectName("caption")
-        cap2.setToolTip("Cosa succede riproducendo un suono che sta già suonando")
-        self.same_seg = Segmented(SAME_POLICY_OPTIONS)
+        cap2.setToolTip(tr("What happens when you play a sound that is already playing"))
+        self.same_seg = Segmented(same_policy_options())
         pl.addWidget(cap1)
         pl.addWidget(self.other_seg)
         pl.addSpacing(8)
@@ -261,20 +263,20 @@ class BottomBar(QWidget):
         pl.addWidget(self.same_seg)
         lay.addWidget(self.policies)
 
-        self.policy_btn = DropButton("Riproduzione", "restart", max_text_width=120)
-        self.policy_btn.setToolTip("Comportamento predefinito di riproduzione")
+        self.policy_btn = DropButton(tr("Playback"), "restart", max_text_width=120)
+        self.policy_btn.setToolTip(tr("Default playback behavior"))
         menu = theme.prepare_menu(QMenu(self.policy_btn))
         popup = QWidget()
         popup.setObjectName("transparent")
         gl = QVBoxLayout(popup)
         gl.setContentsMargins(10, 8, 10, 8)
         gl.setSpacing(6)
-        c1 = QLabel("Altri suoni")
+        c1 = QLabel(tr("Other sounds"))
         c1.setObjectName("caption")
-        self.other_seg2 = Segmented(OTHER_POLICY_OPTIONS)
-        c2 = QLabel("Stesso suono")
+        self.other_seg2 = Segmented(other_policy_options())
+        c2 = QLabel(tr("Same sound"))
         c2.setObjectName("caption")
-        self.same_seg2 = Segmented(SAME_POLICY_OPTIONS)
+        self.same_seg2 = Segmented(same_policy_options())
         gl.addWidget(c1)
         gl.addWidget(self.other_seg2)
         gl.addSpacing(4)
@@ -286,7 +288,7 @@ class BottomBar(QWidget):
         self.policy_btn.setMenu(menu)
         lay.addWidget(self.policy_btn)
 
-        self.settings_btn = IconToolButton("gear", "Impostazioni audio", size=30)
+        self.settings_btn = IconToolButton("gear", tr("Audio settings"), size=30)
         self.settings_btn.clicked.connect(open_settings)
         lay.addWidget(self.settings_btn)
 
@@ -306,7 +308,7 @@ class BottomBar(QWidget):
     def _fill_source_menu(self) -> None:
         m = self.source_menu
         m.clear()
-        head = m.addAction("Sorgente del microfono")
+        head = m.addAction(tr("Microphone source"))
         head.setEnabled(False)
         cur = self._c.settings.mic_source
         srcs = self._c.sources()
@@ -319,13 +321,13 @@ class BottomBar(QWidget):
                                     theme.ACCENT if src.name == cur else theme.TEXT_FAINT))
             act.triggered.connect(lambda _=False, n=src.name: self._c.set_mic_source(n))
         if cur and cur not in names:
-            act = m.addAction(f"{cur} (non disponibile)")
+            act = m.addAction(tr("{name} (unavailable)", name=cur))
             act.setEnabled(False)
         if not srcs:
-            act = m.addAction("Nessuna sorgente trovata")
+            act = m.addAction(tr("No sources found"))
             act.setEnabled(False)
         m.addSeparator()
-        tip = m.addAction("Suggerimento: scegli «Easy Effects Source» per mantenere i filtri")
+        tip = m.addAction(tr("Tip: choose “Easy Effects Source” to keep your filters"))
         tip.setEnabled(False)
 
     def sync(self) -> None:
@@ -340,12 +342,12 @@ class BottomBar(QWidget):
             w.blockSignals(False)
         self.monitor_vol.setEnabled(s.monitor_enabled)
         self.mic_vol.setEnabled(s.mic_enabled)
-        self.monitor_vol.setToolTip(f"Volume per te: {round(s.monitor_volume * 100)}%")
-        self.mic_vol.setToolTip(f"Volume nel microfono: {round(s.mic_volume * 100)}%")
+        self.monitor_vol.setToolTip(tr("Your volume: {percent}%", percent=round(s.monitor_volume * 100)))
+        self.mic_vol.setToolTip(tr("Microphone volume: {percent}%", percent=round(s.mic_volume * 100)))
         self.source_btn.setText(self._c.source_label())
-        self.source_btn.setToolTip("Sorgente microfono: " + self._c.source_label() + "\n\n"
-                                   + "Scegli la sorgente da cui registrano le tue app, ad es. "
-                                     "«Easy Effects Source» per mantenere i filtri.")
+        self.source_btn.setToolTip(tr("Microphone source: {source}\n\nChoose the source your apps record "
+                                      "from, e.g. “Easy Effects Source” to keep your filters.",
+                                      source=self._c.source_label()))
         self.source_btn.updateGeometry()
         for seg in (self.other_seg, self.other_seg2):
             seg.set_value(s.other_sounds_policy)
@@ -361,7 +363,7 @@ class BottomBar(QWidget):
         compact = self.width() < fixed + self.policies.sizeHint().width()
         self.policies.setVisible(not compact)
         self.policy_btn.setVisible(compact)
-        self.policy_btn.setText("Riproduzione" if self.width() >= 900 else "")
+        self.policy_btn.setText(tr("Playback") if self.width() >= 900 else "")
         self.policy_btn.updateGeometry()
 
     def resizeEvent(self, e):
@@ -374,7 +376,7 @@ class BottomBar(QWidget):
 class MainWindow(QMainWindow):
     def __init__(self, library, engine, router, hotkeys=None, parent=None):
         """``hotkeys``: the HotkeyController (soundboard/hotkeys.py), or None. Without it (or when it
-        is unavailable) the hotkey controls show a "non disponibili" state but still store keys."""
+        is unavailable) the hotkey controls show a "not available" state but still store keys."""
         super().__init__(parent)
         theme.apply_theme(QApplication.instance())
         self.library = library
@@ -384,7 +386,7 @@ class MainWindow(QMainWindow):
         self.hotkey_bridge = HotkeyBridge(library, hotkeys, self)
         self._icons = SoundIconCache()
         self._panel_pref = {"wide": True, "narrow": False}
-        self.setWindowTitle("Soundboard")
+        self.setWindowTitle(APP_NAME)
         self.setMinimumSize(720, 520)
         self.setAcceptDrops(True)
 
@@ -413,8 +415,8 @@ class MainWindow(QMainWindow):
         sl.setSpacing(8)
         sl.addWidget(_AppMark(), 0, Qt.AlignHCenter)
         sl.addSpacing(14)
-        self.nav_sounds = NavButton("music", "Suoni")
-        self.nav_settings = NavButton("gear", "Impostazioni")
+        self.nav_sounds = NavButton("music", tr("Sounds"))
+        self.nav_settings = NavButton("gear", tr("Settings"))
         self.nav_sounds.setChecked(True)
         sl.addWidget(self.nav_sounds, 0, Qt.AlignHCenter)
         sl.addWidget(self.nav_settings, 0, Qt.AlignHCenter)
@@ -454,28 +456,28 @@ class MainWindow(QMainWindow):
         self.search.setClearButtonEnabled(True)
         self.search.addAction(symbol_icon("search", theme.TEXT_FAINT), QLineEdit.LeadingPosition)
         self.search.setMinimumWidth(150)
-        self.stop_btn = QPushButton("Ferma tutto")
+        self.stop_btn = QPushButton(tr("Stop all"))
         self.stop_btn.setIcon(symbol_icon("stop", theme.TEXT))
         self.stop_btn.setIconSize(QSize(16, 16))
-        self.stop_btn.setToolTip("Ferma tutti i suoni (Esc)")
+        self.stop_btn.setToolTip(tr("Stop all sounds (Esc)"))
         self.stop_btn.setCursor(Qt.PointingHandCursor)
-        self.add_btn = QPushButton("Aggiungi suoni")
+        self.add_btn = QPushButton(tr("Add sounds"))
         self.add_btn.setObjectName("primary")
         self.add_btn.setIcon(symbol_icon("plus", theme.ACCENT_TEXT))
         self.add_btn.setIconSize(QSize(16, 16))
-        self.add_btn.setToolTip("Aggiungi file audio o video (Ctrl+O)")
+        self.add_btn.setToolTip(tr("Add audio or video files (Ctrl+O)"))
         self.add_btn.setCursor(Qt.PointingHandCursor)
         ab.addWidget(self.stop_btn)
         ab.addWidget(self.add_btn)
         self._actions_stretch_index = ab.count()
         ab.addSpacing(4)
-        self.hotkeys_btn = IconToolButton("keyboard", "Scorciatoie globali attive", checkable=True)
+        self.hotkeys_btn = IconToolButton("keyboard", tr("Global shortcuts on"), checkable=True)
         ab.addWidget(self.hotkeys_btn)
-        self.grid_btn = IconToolButton("grid", "Vista a griglia", checkable=True)
-        self.list_btn = IconToolButton("list", "Vista a elenco", checkable=True)
+        self.grid_btn = IconToolButton("grid", tr("Grid view"), checkable=True)
+        self.list_btn = IconToolButton("list", tr("List view"), checkable=True)
         self.grid_btn.setAutoExclusive(True)
         self.list_btn.setAutoExclusive(True)
-        self.panel_btn = IconToolButton("panel", "Mostra/nascondi i dettagli", checkable=True)
+        self.panel_btn = IconToolButton("panel", tr("Show/hide details"), checkable=True)
         ab.addWidget(self.grid_btn)
         ab.addWidget(self.list_btn)
         ab.addWidget(self.panel_btn)
@@ -643,9 +645,9 @@ class MainWindow(QMainWindow):
     def _sync_hotkeys_btn(self) -> None:
         on = self.hotkey_bridge.enabled()
         self.hotkeys_btn.setChecked(on)
-        tip = "Scorciatoie globali attive" if on else "Scorciatoie globali disattivate"
+        tip = tr("Global shortcuts on") if on else tr("Global shortcuts off")
         if not self.hotkey_bridge.available():
-            tip += "\n(non disponibili su questo sistema)"
+            tip += "\n" + tr("(not available on this system)")
         self.hotkeys_btn.setToolTip(tip)
 
     def edit_hotkey(self, sound_id: str, field: str = "hotkey_play") -> None:
@@ -678,8 +680,12 @@ class MainWindow(QMainWindow):
 
     def _update_center(self, *_args) -> None:
         total = self.model.sound_count()
-        n = f"{total} suon{'o' if total == 1 else 'i'}"
-        self.search.setPlaceholderText(f"Cerca suoni…  ({n})" if total else "Cerca suoni…")
+        if total == 0:
+            self.search.setPlaceholderText(tr("Search sounds…"))
+        elif total == 1:
+            self.search.setPlaceholderText(tr("Search sounds…  ({n} sound)", n=total))
+        else:
+            self.search.setPlaceholderText(tr("Search sounds…  ({n} sounds)", n=total))
         if total == 0:
             self.empty.set_mode("empty")
             self.views.setCurrentWidget(self.empty)
@@ -730,7 +736,8 @@ class MainWindow(QMainWindow):
 
     def _on_engine_error(self, sound_id: str, message: str) -> None:
         s = self.library.get(sound_id) if sound_id else None
-        self.show_message(f"«{s.name}»: {message}" if s else message, "error")
+        self.show_message(tr("“{name}”: {message}", name=s.name, message=message) if s else message,
+                          "error")
 
     def _duration(self, sound_id: str):
         try:
@@ -774,12 +781,12 @@ class MainWindow(QMainWindow):
                 try:
                     self.library.set_icon(target_id, images[0])
                     s = self.library.get(target_id)
-                    msgs.append(f"Icona aggiornata per «{s.name if s else ''}»")
+                    msgs.append(tr("Icon updated for “{name}”", name=s.name if s else ""))
                 except (KeyError, ValueError, OSError) as exc:
-                    msgs.append(f"Immagine non valida: {exc}")
+                    msgs.append(tr("Invalid image: {error}", error=exc))
                     level = "error"
             else:
-                msgs.append("Rilascia l'immagine sopra un suono per usarla come icona")
+                msgs.append(tr("Drop the image onto a sound to use it as its icon"))
                 level = "warn"
         elif images:
             other += images
@@ -791,16 +798,18 @@ class MainWindow(QMainWindow):
             except (ValueError, OSError) as exc:
                 failed.append(f"{Path(p).name} ({exc})")
         if added:
-            msgs.append(f"Aggiunt{'o' if len(added) == 1 else 'i'} {len(added)} "
-                        f"suon{'o' if len(added) == 1 else 'i'}")
+            n = len(added)
+            msgs.append(tr("Added {n} sound", n=n) if n == 1 else tr("Added {n} sounds", n=n))
             self.select_sound(added[-1].id)
         if other:
             names = ", ".join(Path(p).name for p in other[:3]) + ("…" if len(other) > 3 else "")
-            msgs.append(f"Ignorat{'o' if len(other) == 1 else 'i'} {len(other)} file non supportat"
-                        f"{'o' if len(other) == 1 else 'i'}: {names}")
+            n = len(other)
+            msgs.append(tr("Ignored {n} unsupported file: {names}", n=n, names=names) if n == 1
+                        else tr("Ignored {n} unsupported files: {names}", n=n, names=names))
             level = "warn" if level == "info" else level
         if failed:
-            msgs.append("Non aggiunti: " + "; ".join(failed[:2]) + ("…" if len(failed) > 2 else ""))
+            msgs.append(tr("Not added: {files}",
+                           files="; ".join(failed[:2]) + ("…" if len(failed) > 2 else "")))
             level = "error"
         if msgs:
             self.show_message("\n".join(msgs), level)
@@ -882,7 +891,7 @@ class MainWindow(QMainWindow):
     def _context_menu(self, sound_id: str, global_pos: QPoint) -> None:
         menu = theme.prepare_menu(QMenu(self))
         if not sound_id:
-            act = menu.addAction(symbol_icon("plus", theme.TEXT_DIM), "Aggiungi suoni…")
+            act = menu.addAction(symbol_icon("plus", theme.TEXT_DIM), tr("Add sounds…"))
             act.triggered.connect(self.add_sounds)
             menu.exec(global_pos)
             return
@@ -893,20 +902,20 @@ class MainWindow(QMainWindow):
         self.detail.set_sound(sound_id)
         playing = self.engine.is_playing(sound_id)
         a = menu.addAction(symbol_icon("stop" if playing else "play", theme.TEXT_DIM),
-                           "Ferma" if playing else "Riproduci")
+                           tr("Stop") if playing else tr("Play"))
         a.triggered.connect(lambda: self.engine.stop(sound_id) if playing else self.engine.trigger(sound_id))
         menu.addSeparator()
-        a = menu.addAction(symbol_icon("edit", theme.TEXT_DIM), "Modifica…")
+        a = menu.addAction(symbol_icon("edit", theme.TEXT_DIM), tr("Edit…"))
         a.triggered.connect(lambda: self.edit_sound(sound_id))
-        a = menu.addAction(symbol_icon("scissors", theme.TEXT_DIM), "Modifica audio…")
+        a = menu.addAction(symbol_icon("scissors", theme.TEXT_DIM), tr("Edit audio…"))
         a.triggered.connect(lambda: self.open_editor(sound_id))
-        a = menu.addAction(symbol_icon("image", theme.TEXT_DIM), "Cambia icona…")
+        a = menu.addAction(symbol_icon("image", theme.TEXT_DIM), tr("Change icon…"))
         a.triggered.connect(lambda: self.change_icon(sound_id))
-        a = menu.addAction(symbol_icon("close", theme.TEXT_DIM), "Rimuovi icona")
+        a = menu.addAction(symbol_icon("close", theme.TEXT_DIM), tr("Remove icon"))
         a.setEnabled(bool(s.icon))
         a.triggered.connect(lambda: self._set_icon(sound_id, None))
         menu.addSeparator()
-        a = menu.addAction(symbol_icon("trash", theme.DANGER), "Elimina suono")
+        a = menu.addAction(symbol_icon("trash", theme.DANGER), tr("Delete sound"))
         a.triggered.connect(lambda: self.delete_sound(sound_id))
         menu.exec(global_pos)
 
@@ -931,7 +940,7 @@ class MainWindow(QMainWindow):
         try:
             self.library.set_icon(sound_id, path)
         except (KeyError, ValueError, OSError) as exc:
-            self.show_message(f"Immagine non valida: {exc}", "error")
+            self.show_message(tr("Invalid image: {error}", error=exc), "error")
 
     def delete_sound(self, sound_id: str) -> None:
         s = self.library.get(sound_id)

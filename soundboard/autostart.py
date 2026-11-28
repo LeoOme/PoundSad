@@ -12,8 +12,11 @@ import os
 import sys
 from pathlib import Path
 
+from . import APP_NAME
+
 FILE_NAME = "soundboard.desktop"
 EXEC = "python3 -m soundboard --minimized"
+COMMENT = "Starts {app} at login, so global shortcuts work right away"   # English source (tr key)
 
 
 def autostart_dir() -> Path:
@@ -37,12 +40,28 @@ def _escape(value: str) -> str:
             .replace("\r", "\\r"))
 
 
+def _comment_lines() -> list[str]:
+    """``Comment=`` in English plus a ``Comment[<lang>]=`` line per translation, so the entry is
+    localized by the desktop whatever language the app runs in."""
+    from . import i18n
+    lines = [f"Comment={_escape(COMMENT.format(app=APP_NAME))}"]
+    for lang in i18n.LANGUAGES:
+        text = i18n.load_catalog(lang).get(COMMENT)
+        if text:
+            try:
+                text = text.format(app=APP_NAME)
+            except (KeyError, IndexError, ValueError):
+                continue
+            lines.append(f"Comment[{lang}]={_escape(text)}")
+    return lines
+
+
 def desktop_entry() -> str:
     return "\n".join([
         "[Desktop Entry]",
         "Type=Application",
-        "Name=Soundboard",
-        "Comment=Avvia la Soundboard all'accesso, così le scorciatoie globali sono subito attive",
+        f"Name={APP_NAME}",
+        *_comment_lines(),
         f"Exec={EXEC}",
         f"Path={_escape(str(project_dir()))}",
         "Icon=soundboard",
@@ -91,6 +110,7 @@ def refresh() -> bool:
 
 
 def _main(argv: list[str]) -> int:
+    from .i18n import tr
     arg = argv[0] if argv else "--status"
     try:
         if arg == "--enable":
@@ -99,16 +119,19 @@ def _main(argv: list[str]) -> int:
             set_enabled(False)
         elif arg == "--refresh":
             if refresh():
-                print(f"Avvio automatico aggiornato: {autostart_path()}")
+                print(tr("Start at login updated: {path}", path=autostart_path()))
             return 0
         elif arg != "--status":
-            print("Uso: python3 -m soundboard.autostart [--status|--enable|--disable|--refresh]",
+            print(tr("Usage: {command}",
+                     command="python3 -m soundboard.autostart [--status|--enable|--disable|--refresh]"),
                   file=sys.stderr)
             return 2
     except OSError as exc:
-        print(f"Impossibile modificare l'avvio automatico ({autostart_path()}): {exc}", file=sys.stderr)
+        print(tr("Couldn't change start at login ({path}): {error}", path=autostart_path(), error=exc),
+              file=sys.stderr)
         return 1
-    print(f"Avvio all'accesso: {'attivo' if is_enabled() else 'disattivato'} ({autostart_path()})")
+    print(tr("Start at login: on ({path})", path=autostart_path()) if is_enabled()
+          else tr("Start at login: off ({path})", path=autostart_path()))
     return 0
 
 

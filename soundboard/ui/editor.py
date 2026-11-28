@@ -1,8 +1,8 @@
 """In-app audio editor: non-destructive trim, fades, gain and normalize, with a live preview.
 
-Nothing is written to the library until "Salva"; the audio file on disk is never modified.
+Nothing is written to the library until "Save"; the audio file on disk is never modified.
 Times are always in the ORIGINAL file's timeline, except `engine.preview(start_ms)`, which takes
-a position in the EDITED timeline (see CONTRACT.md, step 3).
+a position in the EDITED timeline (see docs/ARCHITECTURE.md).
 """
 from __future__ import annotations
 
@@ -42,6 +42,7 @@ from ..config import (
     SUPPORTED_AUDIO_EXTS,
     SUPPORTED_VIDEO_EXTS,
 )
+from ..i18n import tr
 from . import theme
 from .icons import draw_symbol, render_sound_icon, symbol_icon, symbol_pixmap
 
@@ -56,8 +57,14 @@ EXPORT_FORMATS = (             # (extension, filter label)
     ("flac", "FLAC"),
     ("m4a", "M4A (AAC)"),
 )
-LOADING_TEXT = "Caricamento forma d'onda…"
-VIDEO_NOTE = "Video: viene usata solo la traccia audio"
+
+
+def loading_text() -> str:
+    return tr("Loading waveform…")
+
+
+def video_note() -> str:
+    return tr("Video: only the audio track is used")
 
 
 def format_time(ms: float, decimals: int = 1) -> str:
@@ -457,12 +464,12 @@ class WaveformView(QWidget):
             p.setBrush(QColor(theme.CONTENT))
             p.drawRoundedRect(box, 10, 10)
             p.setPen(QColor(theme.TEXT_DIM))
-            p.drawText(box, Qt.AlignCenter, LOADING_TEXT)
+            p.drawText(box, Qt.AlignCenter, loading_text())
             return
         f = QFont(self.font())
         f.setWeight(QFont.DemiBold)
         fm = QFontMetrics(f)
-        title = "Impossibile caricare la forma d'onda"
+        title = tr("Couldn't load the waveform")
         w = fm.horizontalAdvance(title)
         top = mid - 34
         draw_symbol(p, "warning", QRectF(full.center().x() - w / 2 - 28, top + 1, 20, 20), QColor(theme.WARNING))
@@ -475,7 +482,7 @@ class WaveformView(QWidget):
         p.drawText(QRectF(30, top + 26, full.width() - 60, 20), Qt.AlignCenter, msg)
         p.setPen(QColor(theme.TEXT_FAINT))
         p.drawText(QRectF(30, top + 48, full.width() - 60, 20), Qt.AlignCenter,
-                   "Taglio e dissolvenze non sono disponibili; amplificazione e normalizzazione sì.")
+                   tr("Trim and fades aren't available; gain and normalization are."))
 
     def _paint_ruler(self, p: QPainter, area: QRectF) -> None:
         vl = self.view_length()
@@ -626,13 +633,13 @@ class WaveformView(QWidget):
         if self._drag not in ("start", "end", "fade_in", "fade_out"):
             return
         if self._drag == "start":
-            x, text = self.time_to_x(self._start), "Inizio " + format_time(self._start, 3)
+            x, text = self.time_to_x(self._start), tr("Start {time}", time=format_time(self._start, 3))
         elif self._drag == "end":
-            x, text = self.time_to_x(self._end), "Fine " + format_time(self._end, 3)
+            x, text = self.time_to_x(self._end), tr("End {time}", time=format_time(self._end, 3))
         elif self._drag == "fade_in":
-            x, text = self.handle_pos("fade_in").x(), f"Entrata {self._fade_in} ms"
+            x, text = self.handle_pos("fade_in").x(), tr("Fade in {ms} ms", ms=self._fade_in)
         else:
-            x, text = self.handle_pos("fade_out").x(), f"Uscita {self._fade_out} ms"
+            x, text = self.handle_pos("fade_out").x(), tr("Fade out {ms} ms", ms=self._fade_out)
         f = QFont(self.font())
         f.setWeight(QFont.DemiBold)
         fm = QFontMetrics(f)
@@ -662,8 +669,8 @@ class _PlayButton(QAbstractButton):
 
     def set_playing(self, on: bool) -> None:
         self._playing = bool(on)
-        self.setToolTip("Ferma l'anteprima (Spazio)" if on else
-                        "Ascolta il risultato dall'inizio della selezione (Spazio)")
+        self.setToolTip(tr("Stop the preview (Space)") if on else
+                        tr("Listen to the result from the start of the selection (Space)"))
         self.update()
 
     def is_playing(self) -> bool:
@@ -824,7 +831,7 @@ class AudioEditorDialog(QDialog):
         self._loader = None
 
         self.setObjectName("audioEditor")
-        self.setWindowTitle(f"Modifica audio · {s.name}")
+        self.setWindowTitle(tr("Edit audio · {name}", name=s.name))
         self.setModal(True)
         self.setSizeGripEnabled(True)
         self.setMinimumSize(760, 500)
@@ -917,7 +924,7 @@ QToolButton#chip:disabled {{ color: {theme.TEXT_FAINT}; background: {theme.SURFA
         self._file_label.setObjectName("caption")
         self._file_label.setToolTip(s.path)
         sub.addWidget(self._file_label)
-        self._video_note = QLabel(VIDEO_NOTE)
+        self._video_note = QLabel(video_note())
         self._video_note.setObjectName("videoNote")
         self._video_note.setVisible(is_video(s.path))
         sub.addWidget(self._video_note)
@@ -955,31 +962,31 @@ QToolButton#chip:disabled {{ color: {theme.TEXT_FAINT}; background: {theme.SURFA
         self._play.set_playing(False)
         self._play.setEnabled(self._can_preview)
         if not self._can_preview:
-            self._play.setToolTip("Anteprima non disponibile")
+            self._play.setToolTip(tr("Preview not available"))
         self._play.clicked.connect(self.toggle_preview)
         row.addWidget(self._play)
         col = QVBoxLayout()
         col.setSpacing(0)
-        self._pos_label = QLabel("Anteprima")
+        self._pos_label = QLabel(tr("Preview the result"))
         self._pos_label.setObjectName("value")
         col.addWidget(self._pos_label)
-        hint = QLabel("Spazio: riproduci/ferma · clic sulla forma d'onda: ascolta da quel punto")
+        hint = QLabel(tr("Space: play/stop · click the waveform: listen from that point"))
         hint.setObjectName("hint")
         col.addWidget(hint)
         row.addLayout(col)
         row.addStretch(1)
-        zl = QLabel("Zoom")
+        zl = QLabel(tr("Zoom"))
         zl.setObjectName("hint")
-        zl.setToolTip("Rotella del mouse sulla forma d'onda: zoom attorno al puntatore")
+        zl.setToolTip(tr("Mouse wheel on the waveform: zoom around the pointer"))
         row.addWidget(zl)
         self._zoom_out = QToolButton()
         self._zoom_out.setObjectName("chip")
         self._zoom_out.setText("−")
-        self._zoom_out.setToolTip("Riduci lo zoom")
+        self._zoom_out.setToolTip(tr("Zoom out"))
         self._zoom_in = QToolButton()
         self._zoom_in.setObjectName("chip")
         self._zoom_in.setText("+")
-        self._zoom_in.setToolTip("Aumenta lo zoom")
+        self._zoom_in.setToolTip(tr("Zoom in"))
         self._zoom_label = QLabel("1x")
         self._zoom_label.setObjectName("dim")
         self._zoom_label.setAlignment(Qt.AlignCenter)
@@ -1012,22 +1019,22 @@ QToolButton#chip:disabled {{ color: {theme.TEXT_FAINT}; background: {theme.SURFA
         row.setSpacing(10)
 
         # trim
-        card, lay = _card("scissors", "Taglio")
+        card, lay = _card("scissors", tr("Trim"))
         grid = QGridLayout()
         grid.setHorizontalSpacing(10)
         grid.setVerticalSpacing(6)
         self.start_spin = self._time_spin()
-        self.start_spin.setToolTip("Inizio della parte da tenere (secondi)")
+        self.start_spin.setToolTip(tr("Start of the part to keep (seconds)"))
         self.end_spin = self._time_spin()
-        self.end_spin.setToolTip("Fine della parte da tenere (secondi)")
+        self.end_spin.setToolTip(tr("End of the part to keep (seconds)"))
         self._len_label = QLabel("—")
         self._len_label.setObjectName("value")
         self._len_label.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
-        grid.addWidget(_caption("Inizio"), 0, 0)
+        grid.addWidget(_caption(tr("Start")), 0, 0)
         grid.addWidget(self.start_spin, 0, 1)
-        grid.addWidget(_caption("Fine"), 1, 0)
+        grid.addWidget(_caption(tr("End")), 1, 0)
         grid.addWidget(self.end_spin, 1, 1)
-        grid.addWidget(_caption("Durata"), 2, 0)
+        grid.addWidget(_caption(tr("Length")), 2, 0)
         grid.addWidget(self._len_label, 2, 1)
         grid.setColumnStretch(1, 1)
         lay.addLayout(grid)
@@ -1037,29 +1044,29 @@ QToolButton#chip:disabled {{ color: {theme.TEXT_FAINT}; background: {theme.SURFA
         self.end_spin.valueChanged.connect(lambda v: self._apply(end=int(round(v * 1000))))
 
         # fades
-        card, lay = _card("sounds", "Dissolvenza")
+        card, lay = _card("sounds", tr("Fades"))
         grid = QGridLayout()
         grid.setHorizontalSpacing(10)
         grid.setVerticalSpacing(10)
         self.fade_in_slider = _JumpSlider(0)
-        self.fade_in_slider.setToolTip("Dissolvenza in entrata (doppio clic: nessuna)")
+        self.fade_in_slider.setToolTip(tr("Fade in (double click: none)"))
         self.fade_out_slider = _JumpSlider(0)
-        self.fade_out_slider.setToolTip("Dissolvenza in uscita (doppio clic: nessuna)")
+        self.fade_out_slider.setToolTip(tr("Fade out (double click: none)"))
         self._fade_in_label = _ms_label()
         self._fade_out_label = _ms_label()
         for sl in (self.fade_in_slider, self.fade_out_slider):
             sl.setSingleStep(10)
             sl.setPageStep(100)
             sl.setMinimumWidth(110)
-        grid.addWidget(_caption("In entrata"), 0, 0)
+        grid.addWidget(_caption(tr("In")), 0, 0)
         grid.addWidget(self.fade_in_slider, 0, 1)
         grid.addWidget(self._fade_in_label, 0, 2)
-        grid.addWidget(_caption("In uscita"), 1, 0)
+        grid.addWidget(_caption(tr("Out")), 1, 0)
         grid.addWidget(self.fade_out_slider, 1, 1)
         grid.addWidget(self._fade_out_label, 1, 2)
         grid.setColumnStretch(1, 1)
         lay.addLayout(grid)
-        self._fade_hint = QLabel("Massimo: metà della selezione")
+        self._fade_hint = QLabel(tr("Maximum: half the selection"))
         self._fade_hint.setObjectName("hint")
         lay.addWidget(self._fade_hint)
         lay.addStretch(1)
@@ -1068,7 +1075,7 @@ QToolButton#chip:disabled {{ color: {theme.TEXT_FAINT}; background: {theme.SURFA
         self.fade_out_slider.valueChanged.connect(lambda v: self._apply(fade_out=v))
 
         # volume
-        card, lay = _card("speaker", "Volume")
+        card, lay = _card("speaker", tr("Volume"))
         lo, hi = EDIT_GAIN_RANGE
         gain_row = QHBoxLayout()
         gain_row.setSpacing(8)
@@ -1077,7 +1084,7 @@ QToolButton#chip:disabled {{ color: {theme.TEXT_FAINT}; background: {theme.SURFA
         self.gain_slider.setSingleStep(5)
         self.gain_slider.setPageStep(10)
         self.gain_slider.setMinimumWidth(100)
-        self.gain_slider.setToolTip("Amplificazione (doppio clic: 0 dB)")
+        self.gain_slider.setToolTip(tr("Gain (double click: 0 dB)"))
         self.gain_spin = QDoubleSpinBox()
         self.gain_spin.setRange(lo, hi)
         self.gain_spin.setDecimals(1)
@@ -1091,17 +1098,17 @@ QToolButton#chip:disabled {{ color: {theme.TEXT_FAINT}; background: {theme.SURFA
         self.gain_reset = QToolButton()
         self.gain_reset.setObjectName("chip")
         self.gain_reset.setText("0 dB")
-        self.gain_reset.setToolTip("Nessuna amplificazione")
+        self.gain_reset.setToolTip(tr("No gain"))
         self.gain_reset.setCursor(Qt.PointingHandCursor)
-        lay.addWidget(_caption("Amplificazione"))
+        lay.addWidget(_caption(tr("Gain")))
         gain_row.addWidget(self.gain_slider, 1)
         gain_row.addWidget(self.gain_spin)
         gain_row.addWidget(self.gain_reset)
         lay.addLayout(gain_row)
         lay.addSpacing(2)
-        self.normalize_check = QCheckBox("Normalizza")
+        self.normalize_check = QCheckBox(tr("Normalize"))
         peak = f"{NORMALIZE_PEAK_DB:g}".replace("-", "−")
-        self.normalize_check.setToolTip(f"Porta il picco a {peak} dB")
+        self.normalize_check.setToolTip(tr("Brings the peak to {peak} dB", peak=peak))
         self.normalize_check.setCursor(Qt.PointingHandCursor)
         lay.addWidget(self.normalize_check)
         lay.addStretch(1)
@@ -1115,12 +1122,12 @@ QToolButton#chip:disabled {{ color: {theme.TEXT_FAINT}; background: {theme.SURFA
     def _build_buttons(self) -> QHBoxLayout:
         row = QHBoxLayout()
         row.setSpacing(8)
-        self.reset_btn = QPushButton("Ripristina originale")
+        self.reset_btn = QPushButton(tr("Restore original"))
         self.reset_btn.setIcon(symbol_icon("restart", theme.TEXT_DIM))
-        self.reset_btn.setToolTip("Annulla taglio, dissolvenze, amplificazione e normalizzazione")
-        self.export_btn = QPushButton("Esporta…")
+        self.reset_btn.setToolTip(tr("Undo trim, fades, gain and normalization"))
+        self.export_btn = QPushButton(tr("Export…"))
         self.export_btn.setIcon(symbol_icon("folder", theme.TEXT_DIM))
-        self.export_btn.setToolTip("Salva il risultato in un nuovo file (l'originale non cambia)")
+        self.export_btn.setToolTip(tr("Save the result to a new file (the original doesn't change)"))
         self.export_btn.setEnabled(self._can_export)
         for b in (self.reset_btn, self.export_btn):
             b.setIconSize(QSize(16, 16))
@@ -1132,16 +1139,16 @@ QToolButton#chip:disabled {{ color: {theme.TEXT_FAINT}; background: {theme.SURFA
         self.status.setWordWrap(True)
         self.status.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
         row.addWidget(self.status, 1)
-        self.add_btn = QPushButton("Aggiungi alla soundboard")
+        self.add_btn = QPushButton(tr("Add to the soundboard"))
         self.add_btn.setObjectName("link")
         self.add_btn.setStyleSheet(f"color: {theme.ACCENT}; font-weight: 600;")
         self.add_btn.setCursor(Qt.PointingHandCursor)
         self.add_btn.hide()
         row.addWidget(self.add_btn)
-        self.cancel_btn = QPushButton("Annulla")
-        self.save_btn = QPushButton("Salva")
+        self.cancel_btn = QPushButton(tr("Cancel"))
+        self.save_btn = QPushButton(tr("Save"))
         self.save_btn.setObjectName("primary")
-        self.save_btn.setToolTip("Salva le modifiche (Ctrl+S)")
+        self.save_btn.setToolTip(tr("Save the changes (Ctrl+S)"))
         for b in (self.reset_btn, self.export_btn, self.add_btn, self.cancel_btn, self.save_btn):
             b.setAutoDefault(False)
             b.setDefault(False)
@@ -1168,13 +1175,14 @@ QToolButton#chip:disabled {{ color: {theme.TEXT_FAINT}; background: {theme.SURFA
             return
         if not os.path.isfile(self._path):
             self._loader = None
-            QTimer.singleShot(0, self, lambda: self._on_peaks_failed(f"File non trovato: {self._path}"))
+            msg = tr("File not found: {path}", path=self._path)
+            QTimer.singleShot(0, self, lambda: self._on_peaks_failed(msg))
             return
         try:
             self._loader = loader if loader is not None else make_waveform_loader(self)
         except Exception as exc:  # waveform module missing or broken
             self._loader = None
-            msg = f"Forma d'onda non disponibile ({exc})"
+            msg = tr("Waveform not available ({error})", error=exc)
             QTimer.singleShot(0, self, lambda: self._on_peaks_failed(msg))
             return
         self._loader.ready.connect(self._on_peaks)
@@ -1186,7 +1194,7 @@ QToolButton#chip:disabled {{ color: {theme.TEXT_FAINT}; background: {theme.SURFA
             return
         duration_ms = int(duration_ms or 0)
         if not peaks or duration_ms <= 0:
-            self._on_peaks_failed("Il file non contiene audio")
+            self._on_peaks_failed(tr("The file contains no audio"))
             return
         if cache:
             key = _cache_key(self._path)
@@ -1196,7 +1204,7 @@ QToolButton#chip:disabled {{ color: {theme.TEXT_FAINT}; background: {theme.SURFA
                     _PEAK_CACHE.pop(next(iter(_PEAK_CACHE)))
         self._duration = duration_ms
         self.wave.set_peaks(peaks, duration_ms)
-        self._orig_label.setText("Originale " + format_time(duration_ms, 2))
+        self._orig_label.setText(tr("Original {time}", time=format_time(duration_ms, 2)))
         # stored values, fitted to the real length (also the reference for "unsaved changes")
         self._initial = self._fitted(self._stored)
         # values the user may already have changed while loading (gain/normalize) are kept
@@ -1208,7 +1216,7 @@ QToolButton#chip:disabled {{ color: {theme.TEXT_FAINT}; background: {theme.SURFA
         if self._cleaned:
             return
         self._duration = 0
-        self.wave.set_error(message or "Errore sconosciuto")
+        self.wave.set_error(message or tr("Unknown error"))
         self._sync_widgets()
 
     def _fit_trim(self, start, end, fade_in, fade_out):
@@ -1239,7 +1247,7 @@ QToolButton#chip:disabled {{ color: {theme.TEXT_FAINT}; background: {theme.SURFA
         }
 
     def edits(self) -> dict:
-        """Current (unsaved) values of the EDIT_FIELDS, as Salva would write them."""
+        """Current (unsaved) values of the EDIT_FIELDS, as Save would write them."""
         return self._edits_from(self._start, self._end, self._fade_in, self._fade_out,
                                 self._gain_db, self._normalize)
 
@@ -1301,7 +1309,7 @@ QToolButton#chip:disabled {{ color: {theme.TEXT_FAINT}; background: {theme.SURFA
                 self.fade_in_slider.setValue(self._fade_in)
                 self.fade_out_slider.setValue(self._fade_out)
                 self._len_label.setText(self._seconds(sel))
-                self._fade_hint.setText(f"Massimo: metà della selezione ({half} ms)")
+                self._fade_hint.setText(tr("Maximum: half the selection ({ms} ms)", ms=half))
                 self.wave.set_edits(self._start, self._end, self._fade_in, self._fade_out)
             else:
                 # length unknown: show the stored values, "—" for "not set / file end"
@@ -1336,7 +1344,7 @@ QToolButton#chip:disabled {{ color: {theme.TEXT_FAINT}; background: {theme.SURFA
         return g
 
     def reset_to_original(self) -> None:
-        """Clears every edit in the dialog (the library changes only on Salva)."""
+        """Clears every edit in the dialog (the library changes only on Save)."""
         self._apply(gain=0.0, normalize=False)
         if self._trim_ready():
             self._fade_in = self._fade_out = 0
@@ -1375,7 +1383,7 @@ QToolButton#chip:disabled {{ color: {theme.TEXT_FAINT}; background: {theme.SURFA
         except Exception as exc:
             self._in_engine_call = False
             self._set_previewing(False)
-            self._set_status(f"Anteprima non riuscita: {exc}", "error")
+            self._set_status(tr("Preview failed: {error}", error=exc), "error")
             return
         self._in_engine_call = False
         self._last_pos = start + offset
@@ -1404,9 +1412,9 @@ QToolButton#chip:disabled {{ color: {theme.TEXT_FAINT}; background: {theme.SURFA
 
     def _update_pos_label(self) -> None:
         if self._previewing and self._last_pos is not None:
-            self._pos_label.setText(f"Anteprima  {format_time(self._last_pos, 1)}")
+            self._pos_label.setText(tr("Preview  {time}", time=format_time(self._last_pos, 1)))
         else:
-            self._pos_label.setText("Anteprima")
+            self._pos_label.setText(tr("Preview the result"))
 
     def _on_preview_position(self, ms: int) -> None:
         if not self._previewing:
@@ -1425,7 +1433,7 @@ QToolButton#chip:disabled {{ color: {theme.TEXT_FAINT}; background: {theme.SURFA
 
     def _on_preview_failed(self, message: str) -> None:
         if self._previewing or self._in_engine_call:
-            self._set_status(f"Anteprima non riuscita: {message}", "error")
+            self._set_status(tr("Preview failed: {error}", error=message), "error")
 
     def _on_seek(self, ms: int) -> None:
         if self._can_preview:
@@ -1450,13 +1458,13 @@ QToolButton#chip:disabled {{ color: {theme.TEXT_FAINT}; background: {theme.SURFA
 
     # ------------------------------------------------------------------ export
     def _default_export_path(self) -> str:
-        safe = "".join("-" if c in '/\\:*?"<>|' else c for c in self._name).strip() or "suono"
-        return str(Path(self._path).parent / f"{safe} (modificato).mp3")
+        safe = "".join("-" if c in '/\\:*?"<>|' else c for c in self._name).strip() or tr("sound")
+        return str(Path(self._path).parent / (tr("{name} (edited)", name=safe) + ".mp3"))
 
     def ask_export_path(self) -> str | None:
         """Save-as dialog (tests replace this method)."""
         filters = [f"{label} (*.{ext})" for ext, label in EXPORT_FORMATS]
-        path, chosen = QFileDialog.getSaveFileName(self, "Esporta audio modificato",
+        path, chosen = QFileDialog.getSaveFileName(self, tr("Export edited audio"),
                                                    self._default_export_path(), ";;".join(filters))
         if not path:
             return None
@@ -1479,31 +1487,31 @@ QToolButton#chip:disabled {{ color: {theme.TEXT_FAINT}; background: {theme.SURFA
             return
         dest = os.path.abspath(dest)
         if dest == os.path.abspath(self._path):
-            self._set_status("Scegli un file diverso dall'originale.", "error")
+            self._set_status(tr("Choose a file other than the original."), "error")
             return
         self._exporting = dest
         self._exported = None
         self.add_btn.hide()
         self.export_btn.setEnabled(False)
-        self.export_btn.setText("Esportazione…")
-        self._set_status(f"Esportazione di «{Path(dest).name}» in corso…", "busy")
+        self.export_btn.setText(tr("Exporting…"))
+        self._set_status(tr("Exporting “{name}”…", name=Path(dest).name), "busy")
         try:
             self._engine.export_edited(self._path, self.edits(), dest)
         except Exception as exc:
-            self._on_export_finished(dest, str(exc) or "errore sconosciuto")
+            self._on_export_finished(dest, str(exc) or tr("unknown error"))
 
     def _on_export_finished(self, dest_path: str, error: str) -> None:
         if not self._exporting or os.path.abspath(dest_path) != self._exporting:
             return
         self._exporting = None
         self.export_btn.setEnabled(self._can_export)
-        self.export_btn.setText("Esporta…")
+        self.export_btn.setText(tr("Export…"))
         name = Path(dest_path).name
         if error:
-            self._set_status(f"Esportazione non riuscita: {error}", "error")
+            self._set_status(tr("Export failed: {error}", error=error), "error")
             return
         self._exported = dest_path
-        self._set_status(f"Esportato «{name}»", "ok")
+        self._set_status(tr("Exported “{name}”", name=name), "ok")
         self.add_btn.show()
 
     def _add_exported(self) -> None:
@@ -1512,11 +1520,11 @@ QToolButton#chip:disabled {{ color: {theme.TEXT_FAINT}; background: {theme.SURFA
         try:
             snd = self._library.add_sound(self._exported)
         except (ValueError, OSError) as exc:
-            self._set_status(f"Impossibile aggiungere: {exc}", "error")
+            self._set_status(tr("Couldn't add it: {error}", error=exc), "error")
             return
         self.add_btn.hide()
         self._exported = None
-        self._set_status(f"«{snd.name}» aggiunto alla soundboard", "ok")
+        self._set_status(tr("“{name}” added to the soundboard", name=snd.name), "ok")
 
     # ------------------------------------------------------------------ status line
     def _set_status(self, text: str, level: str = "info") -> None:
@@ -1540,7 +1548,7 @@ QToolButton#chip:disabled {{ color: {theme.TEXT_FAINT}; background: {theme.SURFA
         try:
             self._library.update_sound(self._id, **self.edits())
         except KeyError:
-            self._set_status("Il suono non esiste più.", "error")
+            self._set_status(tr("The sound no longer exists."), "error")
             return
         except ValueError as exc:
             self._set_status(str(exc), "error")
@@ -1551,12 +1559,12 @@ QToolButton#chip:disabled {{ color: {theme.TEXT_FAINT}; background: {theme.SURFA
         """Ask before throwing away unsaved changes (tests replace this method)."""
         box = QMessageBox(self)
         box.setIcon(QMessageBox.NoIcon)
-        box.setWindowTitle("Modifiche non salvate")
-        box.setText("Chiudere senza salvare le modifiche?")
-        box.setInformativeText("Taglio, dissolvenze e volume torneranno come prima.")
-        discard = box.addButton("Scarta modifiche", QMessageBox.DestructiveRole)
+        box.setWindowTitle(tr("Unsaved changes"))
+        box.setText(tr("Close without saving the changes?"))
+        box.setInformativeText(tr("Trim, fades and volume will go back to how they were."))
+        discard = box.addButton(tr("Discard changes"), QMessageBox.DestructiveRole)
         discard.setObjectName("danger")
-        keep = box.addButton("Continua a modificare", QMessageBox.RejectRole)
+        keep = box.addButton(tr("Keep editing"), QMessageBox.RejectRole)
         box.setDefaultButton(keep)
         box.setEscapeButton(keep)
         box.exec()

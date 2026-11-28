@@ -1,0 +1,20 @@
+# Project metadata only. PoundSad is not packaged for pip yet: run it from a clone with
+# `python3 -m soundboard` (see README.md). There is intentionally no [build-system] table.
+
+[project]
+name = "poundsad"
+version = "0.1.0"
+description = "Low-latency soundboard for Linux/PipeWire that plays sounds into your microphone"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.10"
+dependencies = ["PySide6"]   # with QtMultimedia; tested with 6.12
+keywords = ["soundboard", "pipewire", "linux", "kde", "microphone"]
+classifiers = [
+    "Environment :: X11 Applications :: Qt",
+    "Intended Audience :: End Users/Desktop",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Topic :: Multimedia :: Sound/Audio",
+]

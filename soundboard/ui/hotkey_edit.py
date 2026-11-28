@@ -17,15 +17,35 @@ from PySide6.QtGui import QColor, QFont, QFontMetricsF, QGuiApplication, QKeySeq
 from PySide6.QtWidgets import QGridLayout, QLabel, QSizePolicy, QWidget
 
 from ..config import normalize_hotkey
+from ..i18n import tr
 from . import theme
 from .icons import draw_symbol
 
-PLACEHOLDER = "Aggiungi scorciatoia"
-CAPTURE_TEXT = "Premi i tasti…"
-LONE_KEY_WARNING = "Senza modificatori il tasto non funzionerà più per scrivere"
-LONE_CONTROL_WARNING = "Senza modificatori il tasto non funzionerà più nelle altre app"
-ALTGR_ERROR = "AltGr non si può usare nelle scorciatoie: usa Ctrl, Alt, Shift o Meta"
-UNAVAILABLE_TEXT = "Scorciatoie globali non disponibili su questo sistema"
+
+# User-facing texts: functions, because tr() must never run at import time.
+def placeholder_text() -> str:
+    return tr("Add shortcut")
+
+
+def capture_text() -> str:
+    return tr("Press keys…")
+
+
+def lone_key_warning_text() -> str:
+    return tr("Without a modifier this key will no longer work for typing")
+
+
+def lone_control_warning_text() -> str:
+    return tr("Without a modifier this key will no longer work in other apps")
+
+
+def altgr_error_text() -> str:
+    return tr("AltGr can't be used in shortcuts: use Ctrl, Alt, Shift or Meta")
+
+
+def unavailable_text() -> str:
+    return tr("Global shortcuts are not available on this system")
+
 
 _PORTABLE = QKeySequence.SequenceFormat.PortableText
 
@@ -63,11 +83,19 @@ _MOD_ORDER = (  # same order as QKeySequence's portable text
     (Qt.ShiftModifier, "Shift"),
     (Qt.KeypadModifier, "Num"),
 )
-_KEY_LABELS = {
-    "Space": "Spazio", "Return": "Invio", "Enter": "Invio", "Left": "←", "Right": "→", "Up": "↑",
-    "Down": "↓", "PgUp": "Pag↑", "PgDown": "Pag↓", "Del": "Canc", "Home": "Inizio", "End": "Fine",
-    "Backspace": "⌫", "Print": "Stamp",
-}
+_KEY_ARROWS = {"Left": "←", "Right": "→", "Up": "↑", "Down": "↓", "Backspace": "⌫"}
+
+
+def _key_label(key_text: str) -> str:
+    """Keycap label for a QKeySequence portable key name (translated where keyboards differ)."""
+    if key_text in _KEY_ARROWS:
+        return _KEY_ARROWS[key_text]
+    labels = {
+        "Space": tr("Space"), "Return": tr("Enter"), "Enter": tr("Enter"), "PgUp": tr("PgUp"),
+        "PgDown": tr("PgDn"), "Del": tr("Del"), "Home": tr("Home"), "End": tr("End"),
+        "Print": tr("Print"),
+    }
+    return labels.get(key_text, key_text)
 
 
 def _shift_allowed(key: int) -> bool:
@@ -95,7 +123,7 @@ def hotkey_parts(text: str | None) -> list[str]:
     mods = kc.keyboardModifiers()
     parts = [label for flag, label in _MOD_ORDER if mods & flag]
     key_text = QKeySequence(int(kc.key())).toString(_PORTABLE) or text
-    parts.append(_KEY_LABELS.get(key_text, key_text))
+    parts.append(_key_label(key_text))
     return parts
 
 
@@ -114,9 +142,9 @@ def lone_key_warning(text: str | None) -> str | None:
         return None
     key = int(kc.key())
     if key < 0x01000000:          # printable characters (letters, digits, symbols, space)
-        return LONE_KEY_WARNING
+        return lone_key_warning_text()
     if key in _LONE_CONTROL_KEYS:
-        return LONE_CONTROL_WARNING
+        return lone_control_warning_text()
     return None
 
 
@@ -146,7 +174,7 @@ def hotkey_from_event(e) -> tuple[str | None, str | None]:
     if key in _MODIFIER_KEYS:
         return None, None
     if mods & Qt.GroupSwitchModifier:
-        return None, ALTGR_ERROR
+        return None, altgr_error_text()
     mods &= (Qt.ControlModifier | Qt.AltModifier | Qt.ShiftModifier | Qt.MetaModifier
              | Qt.KeypadModifier)
     if key == int(Qt.Key_Backtab):
@@ -262,32 +290,34 @@ class HotkeyBridge(QObject):
     def status(self) -> tuple[str, str, str]:
         """(text, level, tooltip) for a StatusLabel."""
         if not self.available():
-            return ("Non disponibili su questo sistema", "warn",
-                    "Il servizio delle scorciatoie globali di KDE (KGlobalAccel) non è raggiungibile.\n"
-                    "Puoi comunque assegnare i tasti: verranno attivati quando il servizio sarà "
-                    "disponibile.")
+            return (tr("Not available on this system"), "warn",
+                    tr("KDE's global shortcut service (KGlobalAccel) can't be reached.\n"
+                       "You can still assign keys: they will be activated when the service is "
+                       "available."))
         if not self.enabled():
-            return ("Disattivate", "off", "Attiva le scorciatoie globali per usarle anche in gioco.")
+            return (tr("Shortcuts off"), "off", tr("Turn on global shortcuts to use them in games too."))
         failed = self.failed_bindings()
         n = self.assigned_count()
         if failed:
             k = len(failed)
-            text = f"{k} scorciatoi{'a' if k == 1 else 'e'} non registrat{'a' if k == 1 else 'e'}"
+            text = (tr("{n} shortcut not registered", n=k) if k == 1
+                    else tr("{n} shortcuts not registered", n=k))
             return (text, "warn", text + ":\n" + "\n".join(
                 f"• {self.describe_action(a)}: {r}" for a, r in sorted(failed.items())))
         if n == 0:
-            return ("Attive · nessun tasto assegnato", "idle",
-                    "Assegna i tasti dal pannello dei dettagli di ogni suono.")
-        return (f"Attive · {n} tast{'o' if n == 1 else 'i'} assegnat{'o' if n == 1 else 'i'}", "ok",
-                "Le scorciatoie funzionano anche quando la soundboard non è in primo piano.")
+            return (tr("On · no keys assigned"), "idle",
+                    tr("Assign keys from each sound's detail panel."))
+        from .. import APP_NAME
+        return (tr("On · {n} key assigned", n=n) if n == 1 else tr("On · {n} keys assigned", n=n),
+                "ok", tr("Shortcuts work even when {app} is not in focus.", app=APP_NAME))
 
     def describe_action(self, action_id: str) -> str:
         if action_id == "stop_all":
-            return "Ferma tutto"
+            return tr("Stop all")
         kind, _, sid = action_id.partition("/")
         s = self.library.get(sid) if sid else None
-        name = f"«{s.name}»" if s else sid
-        return f"{name} ({'riproduci' if kind == 'play' else 'ferma'})"
+        name = tr("“{name}”", name=s.name) if s else sid
+        return tr("{name} (play)", name=name) if kind == "play" else tr("{name} (stop)", name=name)
 
     # --- validation
     def system_conflict(self, hotkey: str) -> str | None:
@@ -302,10 +332,10 @@ class HotkeyBridge(QObject):
         """("error", msg) refuses the key, ("warn", msg) accepts it with a warning, None = fine."""
         owner = self.library.hotkey_owner(hotkey, exclude=exclude)
         if owner:
-            return ("error", f"Già usata da {owner}")
+            return ("error", tr("Already used by {owner}", owner=owner))
         other = self.system_conflict(hotkey)
         if other:
-            return ("error", f"Già usata da KDE/app: {other}")
+            return ("error", tr("Already used by KDE/an app: {owner}", owner=other))
         warn = lone_key_warning(hotkey)
         if warn:
             return ("warn", warn)
@@ -355,14 +385,14 @@ class HotkeyEdit(QWidget):
     CLEAR = 22
 
     def __init__(self, bridge: HotkeyBridge | None = None, parent=None,
-                 placeholder: str = PLACEHOLDER):
+                 placeholder: str | None = None):
         super().__init__(parent)
         self._bridge = bridge
         self._value: str | None = None
         self._capturing = False
         self._mods = Qt.NoModifier
         self._checker = None
-        self._placeholder = placeholder
+        self._placeholder = placeholder if placeholder is not None else placeholder_text()
         self._hover_clear = False
         self._grabbed = False
         self.setFocusPolicy(Qt.StrongFocus)
@@ -461,9 +491,10 @@ class HotkeyEdit(QWidget):
 
     def _update_tooltip(self) -> None:
         if self._value:
-            self.setToolTip(f"{hotkey_display(self._value)}\nClic per cambiarla · Canc per rimuoverla")
+            self.setToolTip(tr("{shortcut}\nClick to change · Del to remove",
+                               shortcut=hotkey_display(self._value)))
         else:
-            self.setToolTip("Clic e premi la combinazione di tasti da assegnare")
+            self.setToolTip(tr("Click and press the key combination to assign"))
         self.setAccessibleName(hotkey_display(self._value) or self._placeholder)
 
     def _clear_rect(self) -> QRectF:
@@ -478,7 +509,7 @@ class HotkeyEdit(QWidget):
         if self._capturing:
             t = e.type()
             if t == QEvent.ShortcutOverride:
-                e.accept()            # no QShortcut (Esc = ferma tutto, Ctrl+F, ...) fires
+                e.accept()            # no QShortcut (Esc = stop all, Ctrl+F, ...) fires
                 return True
             if t == QEvent.KeyPress and e.key() in (Qt.Key_Tab, Qt.Key_Backtab):
                 self.keyPressEvent(e)  # not focus navigation
@@ -510,7 +541,7 @@ class HotkeyEdit(QWidget):
             self.clear()
             return
         if key in _ALTGR_KEYS:
-            self.feedback.emit(ALTGR_ERROR, "error")
+            self.feedback.emit(altgr_error_text(), "error")
             return
         hotkey, error = hotkey_from_event(e)
         if error:
@@ -546,7 +577,7 @@ class HotkeyEdit(QWidget):
         over = self._show_clear() and self._clear_rect().adjusted(-3, -3, 3, 3).contains(e.position())
         if over != self._hover_clear:
             self._hover_clear = over
-            self.setToolTip("Rimuovi la scorciatoia" if over else "")
+            self.setToolTip(tr("Remove shortcut") if over else "")
             if not over:
                 self._update_tooltip()
             self.update()
@@ -616,7 +647,7 @@ class HotkeyEdit(QWidget):
                                   text=theme.ACCENT) + 6
                 label = "…"
             else:
-                label = CAPTURE_TEXT
+                label = capture_text()
             p.setFont(small)
             p.setPen(QColor(theme.ACCENT))
             p.drawText(QRectF(x, 0, right_limit - x, self.height()), Qt.AlignVCenter | Qt.AlignLeft,
@@ -707,6 +738,6 @@ class HotkeyRow(QWidget):
 
     def _on_capture(self, on: bool) -> None:
         if on:
-            self.show_message("Esc annulla · Canc rimuove", "hint")
+            self.show_message(tr("Esc cancels · Del removes"), "hint")
         else:
             self.show_note()

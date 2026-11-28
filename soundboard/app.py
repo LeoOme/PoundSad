@@ -11,6 +11,10 @@ Environment (tests): ``SOUNDBOARD_INSTANCE_ID=<id>`` uses the socket
 does not start the PipeWire router (no internal sink, no links);
 ``SOUNDBOARD_HOTKEY_COMPONENT=<name>`` registers the global hotkeys under another KGlobalAccel
 component (tests: never touch the user's real "soundboard" bindings).
+
+Restart (e.g. after a language change): ``Components.request_restart()`` runs the normal clean
+shutdown, releases the single-instance socket and re-executes ``python -m soundboard`` in the
+same process (same PID, cwd and environment; no ``--minimized``, no link).
 """
 from __future__ import annotations
 
@@ -25,6 +29,7 @@ os.environ.setdefault("QT_FFMPEG_ENCODING_HW_DEVICE_TYPES", ",")
 
 import re  # noqa: E402
 import signal  # noqa: E402
+import subprocess  # noqa: E402
 import sys  # noqa: E402
 from dataclasses import dataclass  # noqa: E402
 
@@ -32,6 +37,8 @@ from PySide6.QtCore import QTimer  # noqa: E402
 from PySide6.QtGui import QKeySequence, QShortcut  # noqa: E402
 from PySide6.QtNetwork import QLocalServer, QLocalSocket  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
+
+from .i18n import tr  # noqa: E402
 
 APP_ID = "soundboard"
 _SOCKET_BASE = "soundboard-single-instance"
@@ -62,13 +69,62 @@ class Components:
     _done: bool = False
 
     def request_quit(self) -> None:
-        """Normal quit (tray "Esci", Ctrl+Q, SIGINT/SIGTERM): Qt closes the windows (the tray
+        """Normal quit (tray "Quit", Ctrl+Q, SIGINT/SIGTERM): Qt closes the windows (the tray
         lets them close), then aboutToQuit -> shutdown()."""
         if self.tray is not None:
             self.tray.quitting = True
         app = QApplication.instance()
         if app is not None:
             app.quit()
+
+    def request_restart(self) -> None:
+        """Restart the app (settings: language change). Clean shutdown first (tray icon hidden,
+        downloads aborted, hotkeys inactive, audio stopped, internal sink removed, config
+        saved), then the single-instance socket is released, so the new image does not find
+        a "running instance", and the process re-executes itself with ``-m soundboard``."""
+        if self.tray is not None:
+            self.tray.quitting = True
+        try:
+            window = self.window
+            if window is not None:
+                window.hide()
+        except Exception:
+            pass
+        try:
+            self.shutdown()
+        except Exception:
+            import traceback
+            traceback.print_exc()
+        self.release_instance_socket()
+        argv = restart_argv()
+        _ensure_importable()
+        print("soundboard: restarting", flush=True)
+        for stream in (sys.stdout, sys.stderr):
+            try:
+                stream.flush()
+            except Exception:
+                pass
+        try:
+            os.execv(argv[0], argv)
+        except OSError as exc:
+            # exec failed (should not happen): start a fresh process instead, then quit.
+            print(f"soundboard: restart via exec failed ({exc}); spawning a new process", flush=True)
+            try:
+                subprocess.Popen(argv, start_new_session=True, close_fds=True)
+            finally:
+                app = QApplication.instance()
+                if app is not None:
+                    app.quit()
+
+    def release_instance_socket(self) -> None:
+        """Stop listening on the single-instance socket and remove its file (idempotent)."""
+        server, self.server = self.server, None
+        if server is not None:
+            try:
+                server.close()
+            except Exception:
+                pass
+        QLocalServer.removeServer(socket_name())
 
     def shutdown(self) -> None:
         """Idempotent: stop audio, remove PipeWire links and the internal sink, save config."""
@@ -98,6 +154,25 @@ class Components:
                 self.router.shutdown()
             finally:
                 self.library.flush()
+
+
+def restart_argv() -> list[str]:
+    """Command line of a restart: the plain app (never ``--minimized`` nor a link)."""
+    return [sys.executable, "-m", "soundboard"]
+
+
+def _ensure_importable() -> None:
+    """The re-executed ``-m soundboard`` keeps the cwd; if the package is not importable from
+    there (started from elsewhere with sys.path tweaks), add its parent folder to PYTHONPATH."""
+    parent = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    try:
+        if os.path.samefile(os.getcwd(), parent):
+            return
+    except OSError:
+        pass
+    paths = [p for p in os.environ.get("PYTHONPATH", "").split(os.pathsep) if p]
+    if parent not in paths:
+        os.environ["PYTHONPATH"] = os.pathsep.join([parent, *paths])
 
 
 def build(config_path=None, start_router: bool = True) -> Components:
@@ -136,21 +211,24 @@ def build(config_path=None, start_router: bool = True) -> Components:
     hotkeys = HotkeyController(library, engine)
 
     window = MainWindow(library, engine, router, hotkeys=hotkeys)
-    startup = getattr(window.settings_page, "startup", None)  # "Avvio" card: autostart errors
+    startup = getattr(window.settings_page, "startup", None)  # startup card: autostart errors
     if startup is not None:
         startup.message.connect(window.show_message)
     importer = WebImporter(library, window)
     _wire_importer(importer, window)
-    return Components(library, engine, router, window, importer, hotkeys)
+    parts = Components(library, engine, router, window, importer, hotkeys)
+    window.restart_hook = parts.request_restart   # settings: "restart now" after a language change
+    return parts
 
 
 def _wire_importer(importer, window) -> None:
     """Toasts for web downloads; the new sound is selected and scrolled into view."""
     window.set_web_importer(importer)
-    importer.started.connect(lambda name: window.show_message(f"Scaricamento: {name}…", "info"))
+    importer.started.connect(
+        lambda name: window.show_message(tr("Downloading: {name}…", name=name), "info"))
 
     def on_finished(sound_id: str, name: str) -> None:
-        window.show_message(f"Aggiunto: {name}", "info")
+        window.show_message(tr("Added: {name}", name=name), "info")
         window.select_sound(sound_id)
 
     importer.finished.connect(on_finished)
@@ -236,7 +314,7 @@ def _listen_for_instances(parts: Components) -> QLocalServer:
 
     server.newConnection.connect(on_connection)
     if not server.listen(name):
-        print(f"soundboard: impossibile aprire il socket {name}: {server.errorString()}")
+        print(f"soundboard: cannot listen on socket {name}: {server.errorString()}")
     return server
 
 
