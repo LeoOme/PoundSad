@@ -132,4 +132,119 @@ from soundboard.web_import import filename_from_content_disposition  # noqa: E40
 check("filename* with idna/undefined charset", all(
     filename_from_content_disposition(f"attachment; filename*={cs}''%41b.mp3") == "Ab.mp3"
     for cs in ("idna", "undefined", "utf-8", "nonexistent")))
+
+# Forward compatibility: keys written by a newer version survive a save of this one.
+fd = os.path.join(d, "newer")
+os.makedirs(fd)
+newer = {"version": 99, "future_top": {"a": 1},
+         "settings": {"view_mode": "list", "future_setting": [1, 2], "monitor_volume": 0.5},
+         "sounds": [{"id": "s1", "name": "One", "path": wav, "future_field": {"x": True},
+                     "volume": 0.4, "loop": True},
+                    {"id": "s2", "name": "Two", "path": wav, "other_future": 3},
+                    {"id": "s1", "name": "Dup id", "path": wav, "dup_future": "d"}]}
+with open(os.path.join(fd, "config.json"), "w") as fh:
+    json.dump(newer, fh)
+import contextlib  # noqa: E402
+import io  # noqa: E402
+err = io.StringIO()
+with contextlib.redirect_stderr(err):
+    lf = Library(fd)
+check("newer config version: one warning on stderr", err.getvalue().count("\n") == 1
+      and "99" in err.getvalue(), repr(err.getvalue()))
+dup_id = lf.sounds[2].id
+lf.update_sound("s1", name="One renamed", volume=0.9)
+lf.update_settings(view_mode="grid")
+lf.remove_sound("s2")
+lf.flush()
+saved = json.load(open(lf.config_file))
+s1 = next(e for e in saved["sounds"] if e["id"] == "s1")
+check("newer version number kept on save", saved["version"] == 99, str(saved["version"]))
+check("unknown top-level key kept", saved.get("future_top") == {"a": 1})
+check("unknown settings key kept, known keys win",
+      saved["settings"].get("future_setting") == [1, 2] and saved["settings"]["view_mode"] == "grid"
+      and saved["settings"]["monitor_volume"] == 0.5, str(saved["settings"]))
+check("unknown sound key kept, known keys win",
+      s1.get("future_field") == {"x": True} and s1["name"] == "One renamed" and s1["volume"] == 0.9,
+      str(s1))
+check("removed sound: its unknown keys are dropped",
+      len(saved["sounds"]) == 2 and not any("other_future" in e for e in saved["sounds"]))
+dup = next(e for e in saved["sounds"] if e["id"] == dup_id)
+check("sound with a duplicate id (new id) keeps its own unknown keys",
+      dup_id != "s1" and dup.get("dup_future") == "d" and "future_field" not in dup, str(dup))
+added = lf.add_sound(wav, "Fresh").id
+lf.flush()
+fresh = next(e for e in json.load(open(lf.config_file))["sounds"] if e["id"] == added)
+import dataclasses  # noqa: E402
+from soundboard.config import Sound  # noqa: E402
+check("new sound has no unknown keys", set(fresh) == {f.name for f in dataclasses.fields(Sound)},
+      str(sorted(fresh)))
+err = io.StringIO()
+with contextlib.redirect_stderr(err):
+    lf2 = Library(fd)
+check("reload: extras still there after a second round trip",
+      lf2.get("s1").name == "One renamed" and (lf2.update_sound("s1", volume=0.3), lf2.flush(), True)
+      and next(e for e in json.load(open(lf2.config_file))["sounds"] if e["id"] == "s1")
+      .get("future_field") == {"x": True})
+lc_err = io.StringIO()
+with contextlib.redirect_stderr(lc_err):
+    cur = Library(os.path.join(d, "cfg"))
+    cur.update_settings(view_mode="list")
+    cur.flush()
+check("current-version config: no warning, version unchanged",
+      lc_err.getvalue() == "" and json.load(open(cur.config_file))["version"] == 1, lc_err.getvalue())
+
+# Web import: a server trickling bytes is aborted by the overall deadline, .part removed.
+import http.server  # noqa: E402
+import threading  # noqa: E402
+import time as _time  # noqa: E402
+from soundboard.web_import import WebImporter  # noqa: E402
+from PySide6.QtCore import QEventLoop  # noqa: E402
+
+
+class _Trickle(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.send_header("Content-Type", "audio/mpeg")
+        self.send_header("Content-Length", "100000")
+        self.end_headers()
+        try:
+            for _ in range(200):
+                self.wfile.write(b"\0")
+                self.wfile.flush()
+                _time.sleep(0.1)
+        except OSError:
+            pass
+
+    def log_message(self, *a):
+        pass
+
+
+srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Trickle)
+srv.daemon_threads = True
+threading.Thread(target=srv.serve_forever, daemon=True).start()
+wd = os.path.join(d, "web")
+os.makedirs(wd)
+wlib = Library(os.path.join(d, "webcfg"))
+wlib.update_settings(download_dir=wd)
+imp = WebImporter(wlib, timeout_ms=5000, total_timeout_ms=1500)
+wfail = []
+imp.failed.connect(wfail.append)
+t0 = _time.monotonic()
+imp.import_url(f"http://127.0.0.1:{srv.server_address[1]}/slow.mp3")
+saw_part = False
+while not wfail and _time.monotonic() - t0 < 8:
+    app.processEvents(QEventLoop.ProcessEventsFlag.AllEvents, 50)
+    saw_part = saw_part or any(n.endswith(".part") for n in os.listdir(wd))
+    _time.sleep(0.01)
+elapsed = _time.monotonic() - t0
+for _ in range(20):
+    app.processEvents()
+check("trickling download aborted by the overall deadline (not the inactivity timeout)",
+      len(wfail) == 1 and 1.3 < elapsed < 4 and "slow" in wfail[0], f"{wfail} {elapsed:.1f}s")
+check("deadline abort: .part file removed, slot freed, nothing added",
+      saw_part and os.listdir(wd) == [] and imp.active_count() == 0 and wlib.sounds == [],
+      f"saw_part={saw_part} {os.listdir(wd)} active={imp.active_count()}")
+check("default overall deadline is 10 minutes",
+      WebImporter(wlib).total_timeout_ms == 10 * 60_000)
+srv.shutdown()
 sys.exit(summary())

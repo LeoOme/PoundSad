@@ -121,7 +121,10 @@ Environment variables for tests:
   atomic (temporary file + `os.replace`) and debounced. Pending changes are flushed on
   `aboutToQuit` or by `Library.flush()`.
 - Unknown or missing JSON keys never break loading, so the format is forward and backward
-  compatible. Unknown top-level keys are preserved on save.
+  compatible. Unknown keys written by a newer version are preserved on save: top-level ones,
+  those inside `settings` and those of each sound entry (dropped with the sound when it is
+  removed; known keys always win). A `version` newer than `CONFIG_VERSION` is kept as is, with
+  one warning on stderr.
 - Icons chosen by the user are copied, scaled to at most 256 px, as PNG to
   `~/.config/soundboard/icons/<sound_id>.png`, so they survive the original image moving.
 - `Sound` fields: `id`, `name`, `path`, `icon`, `volume`, the per-sound policy overrides
@@ -205,26 +208,45 @@ the user to select.
 1. **Internal sink.** `pactl load-module module-null-sink sink_name=soundboard_inject` (stereo,
    48 kHz, float32), marked with the property `soundboard.inject=<pid>`. A marked sink whose
    creator is dead is a crash leftover: it is adopted and later unloaded. A sink whose creator is
-   alive belongs to another running instance and is left alone. If WirePlumber makes the new sink
-   the default output, the previous default is restored.
+   alive belongs to another running instance and is left alone. "Alive" means `/proc/<pid>`
+   exists *and* its `cmdline` contains `soundboard`, so a PID reused by an unrelated process does
+   not keep a leftover alive. While a loaded module's node has not appeared in the graph, no
+   second sink is loaded; if it does not appear within 10 s (e.g. `pactl` and `pw-dump` talk to
+   different servers) the module is unloaded and counted as a failure.
 2. **Graph model.** A long-running `pw-dump -m` (`QProcess`) prints a full snapshot and then
    incremental updates (removed objects come as `{"id": N, "info": null}`). The router keeps a
-   small model of nodes, ports and links. If the monitor dies, it restarts.
-3. **Sources.** `list_sources()` returns real and virtual `Audio/Source` nodes, excluding monitors
+   small model of nodes, ports and links, plus `default.audio.sink` from the `default` Metadata
+   object (updates carry only the changed keys). If the monitor dies, it restarts.
+3. **Default output guard.** Our sink must never be the default output: WirePlumber would move
+   the desktop's streams (games, browser) into it, and its monitor is linked into the recording
+   apps. Whenever `default.audio.sink` is `soundboard_inject` (right after creation, or later,
+   e.g. when a Bluetooth headset turns off), the router:
+   - restores the previous default, or else the `Audio/Sink` with the highest
+     `priority.session`, with `pactl set-default-sink`; at most 3 attempts per 60 s, at least 2 s
+     apart, so it never fights WirePlumber in a loop;
+   - meanwhile creates no injection links and removes the ones it owns;
+   - if no other output exists (or the attempts are used up) and a target microphone is set,
+     reports it once per episode through `error`.
+
+   Normal injection resumes on the next reconcile once the default is another sink.
+4. **Sources.** `list_sources()` returns real and virtual `Audio/Source` nodes, excluding monitors
    and our own sink.
-4. **Reconcile** (debounced, about 120 ms after any change). For the target source, every
+5. **Reconcile** (debounced, about 120 ms after any change). For the target source, every
    `Stream/Input/Audio` node linked from that source's output ports is a recording app (Discord,
    OBS, …). Our own process, monitor streams and peak meters are skipped. For each one, the
    router links the internal sink's monitor ports to the stream's input ports with
    `pw-link <out-port-id> <in-port-id>` (numeric ids, never names). Channels are matched FL→FL and
    FR→FR, both to a mono input, or by order for unpositioned AUX ports. Links that are no longer
    wanted are removed with `pw-link -d`.
-5. `injected_clients()` returns the human names of the linked apps (`application.name`, …). The
+6. `injected_clients()` returns the human names of the linked apps (`application.name`, …). The
    UI shows them as *Active in: Discord*.
-6. `shutdown()` removes our links and unloads the sink. App exit and `SIGTERM` both get there.
+7. `shutdown()` removes our links and unloads the sink, including one whose `load-module` is still
+   in flight. App exit and `SIGINT`/`SIGTERM`/`SIGHUP`/`SIGQUIT` all get there.
 
 Failures are bounded: sink creation and link creation have retry limits, and errors are reported
-once through the `error` signal.
+once through the `error` signal. The helper processes (`pactl`, `pw-link`, `pw-dump`) run with
+`LC_ALL=C`, because some of their messages are parsed (e.g. `pw-link`'s "File exists" for a link
+that is already there) and would otherwise be translated.
 
 ## Global shortcuts (`hotkeys.py`)
 
@@ -300,7 +322,8 @@ field differs from the defaults.
   accepted too.
 - `WebImporter.import_url()` downloads with `QNetworkAccessManager` into
   `effective_download_dir(settings)` (default `<XDG music dir>/soundboard`). Limits: 100 MB, a
-  60 s inactivity timeout, 3 concurrent downloads and 10 redirects.
+  60 s inactivity timeout, a 10 min overall limit per download (`TOTAL_TIMEOUT_MS`, so a server
+  trickling bytes can't hold one of the slots forever), 3 concurrent downloads and 10 redirects.
 - Redirects are followed manually: only http/https, and a redirect to `soundpad://…` is
   unwrapped. Content type and extension are checked before the file is accepted.
 - Downloads are written to `<name>.part` and renamed without overwriting (`name (2).ext`, …). Then

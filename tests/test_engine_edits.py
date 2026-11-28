@@ -607,6 +607,11 @@ try:
         eng.export_edited(tone, {"trim_start_ms": float("inf")}, os.path.join(outdir, "inf.wav"))
         check("export with infinite trim -> export_finished with an error",
               wait_for(lambda: exports, 3) and exports[0][1], str(exports))
+        exports.clear()
+        eng.export_edited(tone, 5, os.path.join(outdir, "nondict.wav"))
+        check("export with non-dict edits -> export_finished with an error (no TypeError)",
+              wait_for(lambda: exports, 3) and exports[0][1]
+              and not os.path.exists(os.path.join(outdir, "nondict.wav")), str(exports))
 
         # ------------------------------------------------------------ _LoopDevice (no buffer export)
         from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QObject, Signal
@@ -630,6 +635,46 @@ try:
               and d1._pos == len(pattern) and d1.atEnd() and d1.bytesAvailable() == 0
               and d1.readData(10) == b"", f"rest={len(rest)} pos={d1._pos}")
         d1.close(); d2.close()
+
+        # ------------------------------------------------------------ loop off -> on during a pass
+        lw = ae._PlaybackWorker(set())
+        ldev = ae._LoopDevice(QByteArray(pattern))
+        ldev.open(QIODevice.OpenModeFlag.ReadOnly)
+        lbuf = QBuffer()
+        lbuf.setData(QByteArray(pattern))
+        lw._entries[(7, ae.KIND_MONITOR)] = ae._SinkEntry(7, ae.KIND_MONITOR, None, ldev, 1.0, None, True)
+        lw._entries[(7, ae.KIND_MIC)] = ae._SinkEntry(7, ae.KIND_MIC, None, lbuf, 1.0, None, False)
+        ldev.readData(4000)
+        lw.set_loop(7, False)
+        off_ok = not ldev.looping and lw._entries[(7, ae.KIND_MONITOR)].deadline is not None
+        lw.set_loop(7, True)
+        e_mon, e_mic = lw._entries[(7, ae.KIND_MONITOR)], lw._entries[(7, ae.KIND_MIC)]
+        got = ldev.readData(20000)
+        check("set_loop off then on before the pass ends: keeps looping (worker)",
+              off_ok and ldev.looping and e_mon.looping and e_mon.deadline is None
+              and len(got) == 20000 and ldev.passes == 2 and not ldev.atEnd(),
+              f"looping={ldev.looping} passes={ldev.passes} deadline={e_mon.deadline}")
+        check("set_loop on leaves a voice started without loop alone",
+              not e_mic.looping and e_mic.deadline is not None)
+        lw._entries.clear()
+        ldev.close()
+        lw.deleteLater()
+
+        short = gen("short_loop.wav", sine(440, 0.3), 0.6)
+        s_loop = add(short)
+        lib.update_sound(s_loop, loop=True)
+        decoded(s_loop)
+        eng.trigger(s_loop)
+        wait_for(lambda: eng.is_playing(s_loop), 3)
+        pump(0.15)
+        lib.update_sound(s_loop, loop=False)
+        pump(0.05)
+        lib.update_sound(s_loop, loop=True)
+        pump(1.6)
+        check("loop turned off and on again during a pass keeps looping", eng.is_playing(s_loop))
+        lib.update_sound(s_loop, loop=False)
+        check("loop off: the voice ends after its current pass",
+              wait_for(lambda: not eng.is_playing(s_loop), 3))
 
         # ------------------------------------------------------------ sink start failure: error first
         class _FailSink(QObject):

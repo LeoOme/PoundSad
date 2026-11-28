@@ -264,6 +264,15 @@ def _coerce_setting(name: str, value, *, strict: bool):
 
 
 _SETTINGS_FIELDS = tuple(f.name for f in dataclasses.fields(Settings))
+_SOUND_FIELDS = frozenset(f.name for f in dataclasses.fields(Sound))
+
+
+def _with_extras(known: dict, extras: dict | None) -> dict:
+    """``known`` plus the unknown keys a newer version wrote (known keys always win)."""
+    if extras:
+        for key, value in extras.items():
+            known.setdefault(key, value)
+    return known
 
 
 class Library(QObject):
@@ -287,6 +296,10 @@ class Library(QObject):
         self._sounds: list[Sound] = []
         self.settings = Settings()
         self._extra: dict = {}           # unknown top-level keys, preserved on save
+        # Forward compatibility: keys written by a newer version, kept as they are and saved back.
+        self._settings_extra: dict = {}  # unknown keys of "settings"
+        self._sound_extra: dict[str, dict] = {}   # sound id -> unknown keys of that sound entry
+        self._file_version = CONFIG_VERSION       # "version" of the file, if newer than ours
         self._dirty = False
         # True when an existing config.json could not be read (I/O error, not a parse error):
         # this session must never overwrite it with the (empty) library it got.
@@ -503,6 +516,7 @@ class Library(QObject):
         s = self._require(sound_id)
         self._remove_icon_file(s)
         self._sounds.remove(s)
+        self._sound_extra.pop(s.id, None)
         self._changed_sounds()
 
     def move_sound(self, sound_id: str, new_index: int) -> None:
@@ -562,9 +576,10 @@ class Library(QObject):
 
     def _to_json(self) -> dict:
         data = dict(self._extra)
-        data["version"] = CONFIG_VERSION
-        data["settings"] = dataclasses.asdict(self.settings)
-        data["sounds"] = [dataclasses.asdict(s) for s in self._sounds]
+        data["version"] = max(CONFIG_VERSION, self._file_version)
+        data["settings"] = _with_extras(dataclasses.asdict(self.settings), self._settings_extra)
+        data["sounds"] = [_with_extras(dataclasses.asdict(s), self._sound_extra.get(s.id))
+                          for s in self._sounds]
         return data
 
     def _write(self) -> None:
@@ -606,6 +621,7 @@ class Library(QObject):
                 if key in settings:
                     values[key] = _coerce_setting(key, settings[key], strict=False)
             self.settings = Settings(**values)
+            self._settings_extra = {k: v for k, v in settings.items() if k not in _SETTINGS_FIELDS}
 
         seen: set[str] = set()
         sounds = data.get("sounds")
@@ -621,8 +637,17 @@ class Library(QObject):
                         sound.icon = str(local)
                 seen.add(sound.id)
                 self._sounds.append(sound)
+                extra = {k: v for k, v in entry.items() if k not in _SOUND_FIELDS}
+                if extra:
+                    self._sound_extra[sound.id] = extra
 
         self._extra = {k: v for k, v in data.items() if k not in ("version", "settings", "sounds")}
+        version = data.get("version")
+        if isinstance(version, int) and not isinstance(version, bool) and version > CONFIG_VERSION:
+            self._file_version = version
+            print(f"soundboard: {self._file} was written by a newer version (format {version}, "
+                  f"this one knows {CONFIG_VERSION}); settings it doesn't know are kept as they are",
+                  file=sys.stderr)
 
     @staticmethod
     def _sound_from_json(entry, seen: set[str]) -> Sound | None:

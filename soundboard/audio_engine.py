@@ -88,6 +88,7 @@ os.environ.setdefault("QT_FFMPEG_DECODING_HW_DEVICE_TYPES", ",")
 os.environ.setdefault("QT_FFMPEG_ENCODING_HW_DEVICE_TYPES", ",")
 
 import re  # noqa: E402
+import sys  # noqa: E402
 import time  # noqa: E402
 import traceback  # noqa: E402
 from array import array  # noqa: E402
@@ -137,6 +138,10 @@ PREVIEW_THROTTLE_MS = 60       # preview(): leading call runs now, then latest-w
 PREVIEW_POSITION_MS = 33       # preview_position rate (~30 Hz)
 PREVIEW_PCM_KEEP_MS = 60_000   # the last preview PCM is released after this long unused
 EXPORT_TIMEOUT_MS = 300_000
+# (QThread, worker) pairs that did not stop at shutdown: Qt aborts the process if a running
+# QThread is destroyed, so they stay referenced here (and the thread gets a Qt parent) until the
+# process exits.
+_STUCK_THREADS: list = []
 
 # Export: extension -> (codec args, muxer). The muxer is explicit because ffmpeg writes to
 # "<dest>.part" and cannot guess the format from that name.
@@ -509,6 +514,7 @@ class _FFmpegRun(QObject):
 
     def cancel(self) -> None:
         self._done = True
+        self._stdin = None              # never written after this (_feed checks _done)
         proc, self._proc = self._proc, None
         if proc is None:
             return
@@ -675,9 +681,11 @@ class _EditedDecodeJob(QObject):
         self._timeout.stop()
         self._teardown()
 
-    def _launch(self, args, stdin, slot) -> None:
+    def _launch(self, args, stdin, slot, reserve: int = 0) -> None:
         self._teardown()
         run = _FFmpegRun(args, stdin=stdin, parent=self)
+        if reserve:
+            run.out.reserve(reserve)
         self._run = run
         run.finished.connect(slot)
         run.start()
@@ -727,6 +735,8 @@ class _EditedDecodeJob(QObject):
             fade_too_long = self._expected is None and fi > frames / SAMPLE_RATE / 2
             if (wrong_length and (self.edits["fade_out_ms"] or fi)) or fade_too_long:
                 self._hint = None
+                run.out = QByteArray()      # discarded: don't keep it during the redo
+                del data
                 self._start_two_pass()      # the fades assumed a wrong length: redo exactly
                 return
             self._finish(data, None)
@@ -751,10 +761,16 @@ class _EditedDecodeJob(QObject):
                 self._finish(data, None)
                 return
             self.passes.append("post")
+            # Pass 1's PCM is only the stdin of pass 2 from here on (QProcess shares the buffer
+            # until it is written): the finished run must not keep its own reference (it is
+            # only deleted later), nor this frame. The filters keep the length, so pass 2's
+            # output is reserved once instead of growing by reallocation (old + new copy).
+            run.out = QByteArray()
             self._launch(["-nostdin", "-v", "error", "-f", "s16le", "-ar", str(SAMPLE_RATE),
                           "-ac", str(CHANNELS), "-i", "pipe:0", "-af", ",".join(filters),
                           "-f", "s16le", "-ar", str(SAMPLE_RATE), "-ac", str(CHANNELS), "pipe:1"],
-                         data, self._on_pass2)
+                         data, self._on_pass2, reserve=data.size())
+            del data
         except Exception as exc:
             traceback.print_exc()
             self._finish(None, tr("Decoding error: {error}", error=exc))
@@ -1108,7 +1124,14 @@ class _PlaybackWorker(QObject):
     @Slot(int, bool)
     def set_loop(self, vid: int, looping: bool) -> None:
         if looping:
-            return   # looping cannot be added to a voice that is already playing
+            # Looping cannot be added to a voice that started without it (QBuffer), but a loop
+            # turned off and on again before its last pass ended goes on looping.
+            for (v, _), entry in self._entries.items():
+                if v == vid and not entry.looping and isinstance(entry.io, _LoopDevice):
+                    entry.io.looping = True
+                    entry.looping = True
+                    entry.deadline = None
+            return
         for (v, _), entry in self._entries.items():
             if v != vid or not entry.looping:
                 continue
@@ -1491,7 +1514,7 @@ class AudioEngine(QObject):
             if dest in self._exports:
                 raise ValueError(tr("An export to this file is already in progress"))
             part = self._part_path(dest)
-        except ValueError as exc:
+        except (ValueError, TypeError) as exc:     # TypeError: edits is not a dict
             fail(str(exc))
             return
         try:
@@ -1536,10 +1559,17 @@ class AudioEngine(QObject):
             self._voice_kinds.clear()
             self._emit_changes()
             self._cmd_shutdown.emit()
-            for thread in self._threads:
+            for thread, worker in zip(self._threads, self._workers):
                 if not thread.wait(3000):
                     thread.quit()
-                    thread.wait(1000)
+                    if not thread.wait(1000):
+                        # Destroying a running QThread aborts the process: keep it (and the
+                        # worker living in it) alive until the process exits. A Qt parent too:
+                        # at exit PySide deletes every QObject still owned by Python.
+                        _STUCK_THREADS.append((thread, worker))
+                        thread.setParent(thread.thread())
+                        print(f"soundboard: audio thread {thread.objectName()} did not stop; "
+                              "left running until exit", file=sys.stderr)
             self._cache.clear()
             self._cache_bytes = 0
         except Exception:
@@ -1950,10 +1980,12 @@ class AudioEngine(QObject):
                         self._pending.pop(sid, None)
                         self._kill_voices(sid)
             for sid, sound in sounds.items():
-                if self._known_loop.get(sid) and not sound.loop:
+                if sid in self._known_loop and self._known_loop[sid] != sound.loop:
+                    # off: the voice ends after its current pass; on again before that pass
+                    # ended: it keeps looping (voices started without loop are left alone)
                     for vid, vsid in self._voices.items():
                         if vsid == sid:
-                            self._cmd_loop.emit(vid, False)
+                            self._cmd_loop.emit(vid, sound.loop)
             self._known_keys = {sid: self._key_of(s) for sid, s in sounds.items()}
             self._known_loop = {sid: s.loop for sid, s in sounds.items()}
             self._push_gains()
