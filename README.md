@@ -98,7 +98,7 @@ Some distributions block `pip install --user` (Debian/Ubuntu: "externally-manage
 #### 2. Get PoundSad
 
 ```sh
-git clone https://github.com/OWNER/PoundSad.git
+git clone https://github.com/LeoOme/PoundSad.git
 cd PoundSad
 ./install.sh        # optional: menu entry + soundpad:// link handler
 python3 -m soundboard
@@ -383,7 +383,7 @@ Alcune distribuzioni bloccano `pip install --user` (Debian/Ubuntu: "externally-m
 #### 2. Scarica PoundSad
 
 ```sh
-git clone https://github.com/OWNER/PoundSad.git
+git clone https://github.com/LeoOme/PoundSad.git
 cd PoundSad
 ./install.sh        # facoltativo: voce di menu + gestore dei link soundpad://
 python3 -m soundboard

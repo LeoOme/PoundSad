@@ -18,3 +18,7 @@ classifiers = [
     "Programming Language :: Python :: 3",
     "Topic :: Multimedia :: Sound/Audio",
 ]
+
+[project.urls]
+Homepage = "https://github.com/LeoOme/PoundSad"
+Issues = "https://github.com/LeoOme/PoundSad/issues"
