@@ -97,8 +97,9 @@ python3 -m soundboard [--minimized] [soundpad://sound/url/<url> | <http(s) url>]
 ```
 
 If an instance is already running, the new process connects to the local socket
-`soundboard-single-instance` and sends one newline-terminated message: `show`, `open <uri>` or
-`ping`. Then it exits. The running instance shows its window and imports the link.
+`$XDG_RUNTIME_DIR/soundboard-single-instance` (per user, mode 0700; only without a usable
+`XDG_RUNTIME_DIR` the bare name, which Qt puts in the shared temp dir) and sends one
+newline-terminated message: `show`, `open <uri>` or `ping`. Then it exits. The running instance shows its window and imports the link.
 If no instance answers, the process takes an exclusive `flock` on
 `$XDG_RUNTIME_DIR/soundboard-single-instance.lock`. A launch that finds the lock taken (an
 instance is still starting) keeps retrying the socket for up to 15 s instead of starting a
@@ -315,8 +316,13 @@ field differs from the defaults.
   to appear at login. Tray availability can be injected, so the logic is testable offscreen.
 - `autostart.py` manages `$XDG_CONFIG_HOME/autostart/soundboard.desktop`. The file existing means
   start at login is enabled. Its `Exec` is `python3 -m soundboard --minimized` with `Path=` set to
-  the project folder. It has no Qt dependency, so `install.sh` can run
-  `python3 -m soundboard.autostart --refresh` to re-point an existing entry after the folder moves.
+  the project folder. `python3` is replaced by `sys.executable` (quoted per the Desktop Entry
+  spec) when the app does not run under the `python3` found in PATH, or runs in a venv: the login
+  session resolves `python3` from the system PATH, which may lack PySide6. It has no Qt
+  dependency, so `install.sh` can run `python3 -m soundboard.autostart --refresh` to re-point an
+  existing entry after the folder moves; the refresh keeps an absolute interpreter already in the
+  entry. `install.sh` uses `${PYTHON:-python3}`, warns if it cannot import PySide6, and writes its
+  absolute path in the menu entry's `Exec` only when `PYTHON` is set.
 
 ## i18n
 

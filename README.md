@@ -91,7 +91,7 @@ Alternatively, run `rpm-ostree install python3-pyside6` and reboot.
 pip install --user PySide6
 ```
 
-Some distributions block `pip install --user` (Debian/Ubuntu: "externally-managed-environment"). There, use your distro's PySide6 package if it includes QtMultimedia, or a virtual environment: `python3 -m venv ~/.venvs/poundsad && ~/.venvs/poundsad/bin/pip install PySide6`. In that case run the app with that venv's `python3`. Note that `install.sh` writes a menu entry that calls the system `python3`.
+Some distributions block `pip install --user` (Debian/Ubuntu: "externally-managed-environment"). There, use your distro's PySide6 package if it includes QtMultimedia, or a virtual environment: `python3 -m venv ~/.venvs/poundsad && ~/.venvs/poundsad/bin/pip install PySide6`. In that case run the app with that venv's `python3`, and install with `PYTHON=~/.venvs/poundsad/bin/python3 ./install.sh` so the menu entry uses it (by default it calls `python3` from the system PATH).
 
 > Note: the pip wheel of PySide6 bundles its own FFmpeg libraries for QtMultimedia. The command-line `ffmpeg`/`ffprobe` are still needed for edits, video files, waveforms and export.
 
@@ -111,6 +111,8 @@ The Python package is called `soundboard`. Run it from the cloned folder.
 - adds the app to your application menu (`~/.local/share/applications/soundboard.desktop`, icon in `~/.local/share/icons`);
 - registers PoundSad as the handler for `soundpad://` links (`xdg-mime`);
 - if start at login is already enabled, rewrites that entry so it points at the current folder.
+
+Set `PYTHON=/path/to/python` to use a specific interpreter (venv, pyenv) for the menu entry. `install.sh` warns if the interpreter cannot import PySide6. Start at login uses the interpreter the app is running with.
 
 If you move the folder, run `./install.sh` again. To uninstall, delete those two files and the `x-scheme-handler/soundpad` line in `~/.config/mimeapps.list`. Your sounds and settings live in `~/.config/soundboard/`.
 
@@ -214,7 +216,7 @@ More details for contributors: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 - Global shortcuts are KDE-only. There is no fallback for GNOME or the XDG GlobalShortcuts portal yet.
 - Tested only on KDE Plasma 6 / Wayland / Bazzite. X11 and other desktops are untested.
 - Requires pipewire-pulse (`pactl`). A pure PulseAudio system is not supported.
-- `install.sh` and the autostart entry run `python3 -m soundboard` from the cloned folder with the system `python3`. There is no package yet.
+- `install.sh` and the autostart entry run `python3 -m soundboard` from the cloned folder, with the system `python3` unless `PYTHON=` (install) or a venv (autostart) says otherwise. There is no package yet.
 
 [↑ Back to top](#top)
 
@@ -376,7 +378,7 @@ In alternativa, esegui `rpm-ostree install python3-pyside6` e riavvia.
 pip install --user PySide6
 ```
 
-Alcune distribuzioni bloccano `pip install --user` (Debian/Ubuntu: "externally-managed-environment"). Lì usa il pacchetto PySide6 della distribuzione, se include QtMultimedia, oppure un ambiente virtuale: `python3 -m venv ~/.venvs/poundsad && ~/.venvs/poundsad/bin/pip install PySide6`. In quel caso avvia l'app con il `python3` del venv. Nota che `install.sh` crea una voce di menu che usa il `python3` di sistema.
+Alcune distribuzioni bloccano `pip install --user` (Debian/Ubuntu: "externally-managed-environment"). Lì usa il pacchetto PySide6 della distribuzione, se include QtMultimedia, oppure un ambiente virtuale: `python3 -m venv ~/.venvs/poundsad && ~/.venvs/poundsad/bin/pip install PySide6`. In quel caso avvia l'app con il `python3` del venv e installa con `PYTHON=~/.venvs/poundsad/bin/python3 ./install.sh`, così la voce di menu lo usa (di default chiama il `python3` del PATH di sistema).
 
 > Nota: il pacchetto pip di PySide6 include le proprie librerie FFmpeg per QtMultimedia. I comandi `ffmpeg`/`ffprobe` servono comunque per le modifiche audio, i video, la forma d'onda e l'esportazione.
 
@@ -396,6 +398,8 @@ Il pacchetto Python si chiama `soundboard`. Avvialo dalla cartella clonata.
 - aggiunge l'app al menu delle applicazioni (`~/.local/share/applications/soundboard.desktop`, icona in `~/.local/share/icons`);
 - registra PoundSad come gestore dei link `soundpad://` (`xdg-mime`);
 - se l'avvio all'accesso è già attivo, riscrive quella voce perché punti alla cartella attuale.
+
+Imposta `PYTHON=/percorso/di/python` per usare un interprete specifico (venv, pyenv) nella voce di menu. `install.sh` avvisa se l'interprete non riesce a importare PySide6. L'avvio all'accesso usa l'interprete con cui gira l'app.
 
 Se sposti la cartella, rilancia `./install.sh`. Per disinstallare, elimina quei due file e la riga `x-scheme-handler/soundpad` in `~/.config/mimeapps.list`. I suoni e le impostazioni sono in `~/.config/soundboard/`.
 
@@ -499,7 +503,7 @@ Altri dettagli per chi contribuisce: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md
 - Le scorciatoie globali funzionano solo con KDE. Non c'è ancora un'alternativa per GNOME o per il portale XDG GlobalShortcuts.
 - Provato solo su KDE Plasma 6 / Wayland / Bazzite. X11 e gli altri desktop non sono stati provati.
 - Serve pipewire-pulse (`pactl`). Un sistema con solo PulseAudio non è supportato.
-- `install.sh` e la voce di avvio automatico eseguono `python3 -m soundboard` dalla cartella clonata con il `python3` di sistema. Non c'è ancora un pacchetto.
+- `install.sh` e la voce di avvio automatico eseguono `python3 -m soundboard` dalla cartella clonata, con il `python3` di sistema salvo `PYTHON=` (installazione) o un venv (avvio automatico). Non c'è ancora un pacchetto.
 
 [↑ Torna su](#top)
 

@@ -50,10 +50,20 @@ _SOCKET_BASE = "soundboard-single-instance"
 _MAX_MESSAGE = 64 * 1024
 
 
+def _runtime_dir() -> str | None:
+    base = os.environ.get("XDG_RUNTIME_DIR") or ""
+    return base if base and os.path.isabs(base) and os.path.isdir(base) else None
+
+
 def socket_name() -> str:
-    """Single-instance socket; ``SOUNDBOARD_INSTANCE_ID`` isolates test instances."""
+    """Single-instance socket; ``SOUNDBOARD_INSTANCE_ID`` isolates test instances. A full path
+    in ``$XDG_RUNTIME_DIR`` (per user, mode 0700: no other user can pre-create or reach it)
+    when available, else the bare name (Qt puts it in the temp dir)."""
     inst = re.sub(r"[^A-Za-z0-9_.-]", "", os.environ.get("SOUNDBOARD_INSTANCE_ID", ""))[:40]
-    return f"{_SOCKET_BASE}-{inst}" if inst else _SOCKET_BASE
+    name = f"{_SOCKET_BASE}-{inst}" if inst else _SOCKET_BASE
+    base = _runtime_dir()
+    path = os.path.join(base, name) if base else name
+    return path if len(os.fsencode(path)) < 108 else name   # sun_path limit
 
 
 def _env_flag(name: str) -> bool:
@@ -302,11 +312,11 @@ _instance_lock_fd: int | None = None  # held for the process lifetime (released 
 
 def _instance_lock_path() -> str:
     """Lock file next to the socket: ``$XDG_RUNTIME_DIR`` (else the config dir), same suffix."""
-    base = os.environ.get("XDG_RUNTIME_DIR") or ""
-    if not (base and os.path.isabs(base) and os.path.isdir(base)):
+    base = _runtime_dir()
+    if base is None:
         from .config import config_dir
         base = str(config_dir())
-    return os.path.join(base, socket_name() + ".lock")
+    return os.path.join(base, os.path.basename(socket_name()) + ".lock")
 
 
 def _try_instance_lock() -> bool:

@@ -9,13 +9,17 @@ single source of truth: it exists <=> start at login is enabled. No Qt here, so 
 from __future__ import annotations
 
 import os
+import re
+import shutil
 import sys
 from pathlib import Path
 
 from . import APP_NAME
 
 FILE_NAME = "soundboard.desktop"
-EXEC = "python3 -m soundboard --minimized"
+EXEC = "python3 -m soundboard --minimized"   # with the interpreter replaced, see _exec_line()
+_ARGS = " -m soundboard --minimized"
+_RESERVED = set(" \t\n\"'\\><~|&;$*?#()`")   # Desktop Entry spec, "The Exec key"
 COMMENT = "Starts {app} at login, so global shortcuts work right away"   # English source (tr key)
 
 
@@ -40,6 +44,60 @@ def _escape(value: str) -> str:
             .replace("\r", "\\r"))
 
 
+def _python() -> str:
+    """Interpreter for ``Exec``: plain ``python3`` when that is the interpreter running now
+    (resolved through PATH, not a venv: a venv's python3 is a symlink to the system one but
+    has its own packages), otherwise ``sys.executable``. The login session and the menu resolve
+    ``python3`` from the system PATH, which may have no PySide6 (venv, pyenv, ...)."""
+    exe = sys.executable
+    found = shutil.which("python3")
+    if not exe or (found and os.path.realpath(found) == os.path.realpath(exe)
+                   and sys.prefix == sys.base_prefix):
+        return "python3"
+    return exe
+
+
+def _quote_exec_arg(arg: str) -> str:
+    """One ``Exec`` argument: double-quoted if it has reserved characters (``"`` `` ` `` ``$``
+    ``\\`` escaped inside), ``%`` doubled. The string escaping (_escape) is applied after."""
+    if any(c in _RESERVED for c in arg):
+        arg = '"' + re.sub(r'(["`$\\])', r"\\\1", arg) + '"'
+    return arg.replace("%", "%%")
+
+
+def _exec_line(python: str | None = None) -> str:
+    return _escape(_quote_exec_arg(python or _python()) + _ARGS)
+
+
+def _unescape(value: str) -> str:
+    return re.sub(r"\\(.)", lambda m: {"s": " ", "n": "\n", "t": "\t", "r": "\r"}.get(m[1], m[1]),
+                  value)
+
+
+def _existing_python() -> str | None:
+    """Absolute interpreter of the current entry's ``Exec`` if it is still executable (refresh
+    keeps the interpreter the app was started with), else None."""
+    try:
+        lines = autostart_path().read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeError):
+        return None
+    for line in lines:
+        if line.startswith("Exec="):
+            value = _unescape(line[5:])
+            if value.startswith('"'):   # quoted argument: \" \` \$ \\ escapes inside
+                m = re.match(r'"((?:[^"\\]|\\.)*)"', value)
+                if not m:
+                    return None
+                prog = re.sub(r"\\(.)", r"\1", m[1])
+            else:
+                prog = value.split(" ", 1)[0]
+            prog = prog.replace("%%", "%")
+            if os.path.isabs(prog) and os.path.isfile(prog) and os.access(prog, os.X_OK):
+                return prog
+            return None
+    return None
+
+
 def _comment_lines() -> list[str]:
     """``Comment=`` in English plus a ``Comment[<lang>]=`` line per translation, so the entry is
     localized by the desktop whatever language the app runs in."""
@@ -56,13 +114,13 @@ def _comment_lines() -> list[str]:
     return lines
 
 
-def desktop_entry() -> str:
+def desktop_entry(python: str | None = None) -> str:
     return "\n".join([
         "[Desktop Entry]",
         "Type=Application",
         f"Name={APP_NAME}",
         *_comment_lines(),
-        f"Exec={EXEC}",
+        f"Exec={_exec_line(python)}",
         f"Path={_escape(str(project_dir()))}",
         "Icon=soundboard",
         "Terminal=false",
@@ -77,8 +135,9 @@ def is_enabled() -> bool:
     return autostart_path().is_file()
 
 
-def set_enabled(on: bool) -> None:
-    """Create (or rewrite) / remove the autostart entry. Raises OSError on failure."""
+def set_enabled(on: bool, python: str | None = None) -> None:
+    """Create (or rewrite) / remove the autostart entry. Raises OSError on failure.
+    ``python``: interpreter for ``Exec`` (default: _python())."""
     path = autostart_path()
     if not on:
         try:
@@ -90,7 +149,7 @@ def set_enabled(on: bool) -> None:
     tmp = path.with_name(f".{path.name}.tmp-{os.getpid()}")
     try:
         with open(tmp, "w", encoding="utf-8") as fh:
-            fh.write(desktop_entry())
+            fh.write(desktop_entry(python))
         os.chmod(tmp, 0o644)
         os.replace(tmp, path)
     except OSError:
@@ -102,9 +161,11 @@ def set_enabled(on: bool) -> None:
 
 
 def refresh() -> bool:
-    """Rewrite the entry if autostart is enabled (e.g. the project folder moved). Returns is_enabled()."""
+    """Rewrite the entry if autostart is enabled (e.g. the project folder moved). Returns is_enabled().
+    An absolute interpreter already in the entry is kept (install.sh runs this with the system
+    python3, the app may run in a venv)."""
     if is_enabled():
-        set_enabled(True)
+        set_enabled(True, _existing_python())
         return True
     return False
 

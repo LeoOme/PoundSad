@@ -44,10 +44,32 @@ v = subprocess.run(["desktop-file-validate", str(path)], capture_output=True, te
 check("autostart: desktop-file-validate passes", v.returncode == 0 and not (v.stdout + v.stderr).strip(),
       (v.stdout + v.stderr).strip())
 proj = os.path.realpath(PROJECT)
-check("autostart: Exec=python3 -m soundboard --minimized",
-      "Exec=python3 -m soundboard --minimized" in lines)
-check("autostart: Path= is the project dir, space unquoted",
-      f"Path={proj}" in lines and " " in proj, f"{proj!r}")
+# plain python3 only when that is this interpreter (not a venv: its python3 symlinks to the system one)
+_which = shutil.which("python3")
+plain = bool(_which and os.path.realpath(_which) == os.path.realpath(sys.executable)
+             and sys.prefix == sys.base_prefix)
+want_exec = ("python3" if plain else autostart._escape(autostart._quote_exec_arg(sys.executable))) \
+    + " -m soundboard --minimized"
+check(f"autostart: Exec={'python3' if plain else 'sys.executable'} -m soundboard --minimized",
+      f"Exec={want_exec}" in lines, str([l for l in lines if l.startswith("Exec")]))
+check("autostart: Path= is the project dir" + (", space unquoted" if " " in proj else ""),
+      f"Path={proj}" in lines, f"{proj!r}")
+# an interpreter path with reserved characters: quoted per the Desktop Entry spec, still valid,
+# read back by refresh (which keeps an absolute interpreter already in the entry)
+odd_py = os.path.join(TMP, 'odd dir $x `y` "z" \\w it\'s', "python3")
+os.makedirs(os.path.dirname(odd_py))
+with open(odd_py, "w") as fh:
+    fh.write("#!/bin/sh\n")
+os.chmod(odd_py, 0o755)
+autostart.set_enabled(True, odd_py)
+odd_exec = [l for l in path.read_text(encoding="utf-8").splitlines() if l.startswith("Exec=")]
+v = subprocess.run(["desktop-file-validate", str(path)], capture_output=True, text=True)
+check("autostart: quoted odd interpreter path validates",
+      v.returncode == 0 and not (v.stdout + v.stderr).strip()
+      and odd_exec and odd_exec[0].startswith('Exec="'), (v.stdout + v.stderr).strip() + str(odd_exec))
+check("autostart: refresh keeps the entry's absolute interpreter",
+      autostart.refresh() and autostart._existing_python() == odd_py, str(autostart._existing_python()))
+autostart.set_enabled(True)
 for key in ("Type=Application", "Name=PoundSad", "Icon=soundboard", "X-GNOME-Autostart-enabled=true",
             "X-KDE-autostart-after=panel"):
     check(f"autostart: {key}", key in lines)
@@ -95,6 +117,25 @@ r = subprocess.run(["bash", os.path.join(PROJECT, "install.sh")], env=inst_env, 
 got = open(inst_auto).read().splitlines()
 check("install.sh: regenerates an existing autostart entry",
       r.returncode == 0 and f"Path={proj}" in got and "X-KDE-autostart-after=panel" in got,
+      (r.stdout + r.stderr)[-300:])
+menu = os.path.join(fake_home, "share", "applications", "soundboard.desktop")
+check("install.sh: menu Exec=python3 by default",
+      "Exec=python3 -m soundboard %u" in open(menu).read().splitlines())
+r = subprocess.run(["bash", os.path.join(PROJECT, "install.sh")], env={**inst_env, "PYTHON": sys.executable},
+                   capture_output=True, text=True, timeout=60)
+want = f"Exec={autostart._escape(autostart._quote_exec_arg(sys.executable))} -m soundboard %u"
+v = subprocess.run(["desktop-file-validate", menu], capture_output=True, text=True)
+check("install.sh: PYTHON= puts its absolute path in the menu Exec (valid entry, no warning)",
+      r.returncode == 0 and want in open(menu).read().splitlines() and v.returncode == 0
+      and "PySide6" not in r.stderr, (r.stdout + r.stderr)[-300:] + (v.stdout + v.stderr))
+no_qt = os.path.join(stub, "python-no-pyside6")
+with open(no_qt, "w") as fh:
+    fh.write("#!/bin/sh\nexit 1\n")
+os.chmod(no_qt, 0o755)
+r = subprocess.run(["bash", os.path.join(PROJECT, "install.sh")], env={**inst_env, "PYTHON": no_qt},
+                   capture_output=True, text=True, timeout=60)
+check("install.sh: warns when the interpreter has no PySide6",
+      r.returncode == 0 and "cannot import PySide6" in r.stderr and "PYTHON=/path/to/python" in r.stderr,
       (r.stdout + r.stderr)[-300:])
 
 check("parse_args: --minimized + soundpad uri",
@@ -525,7 +566,19 @@ tick.stop()
 # 12) single-instance lock: a launch that loses the lock waits for the starting instance
 lock_path = sbapp._instance_lock_path()
 check("instance lock path has the test instance suffix", os.path.basename(lock_path)
-      == f"{sbapp.socket_name()}.lock" and "test_tray_" in lock_path, lock_path)
+      == f"{os.path.basename(sbapp.socket_name())}.lock" and "test_tray_" in lock_path, lock_path)
+_rt = os.environ.get("XDG_RUNTIME_DIR", "")
+if _rt and os.path.isabs(_rt) and os.path.isdir(_rt):
+    check("single-instance socket is a full path in $XDG_RUNTIME_DIR",
+          sbapp.socket_name() == os.path.join(_rt, f"soundboard-single-instance-test_tray_{os.getpid()}")
+          and os.path.dirname(lock_path) == _rt, sbapp.socket_name())
+os.environ["XDG_RUNTIME_DIR"] = "relative/dir"
+check("single-instance socket: bare name without a usable $XDG_RUNTIME_DIR",
+      sbapp.socket_name() == f"soundboard-single-instance-test_tray_{os.getpid()}", sbapp.socket_name())
+if _rt:
+    os.environ["XDG_RUNTIME_DIR"] = _rt
+else:
+    del os.environ["XDG_RUNTIME_DIR"]
 check("instance lock: taken", sbapp._try_instance_lock() and sbapp._instance_lock_fd is not None)
 check("instance lock fd is not inherited (released at exec / restart)",
       not os.get_inheritable(sbapp._instance_lock_fd))
