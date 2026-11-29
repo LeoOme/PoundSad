@@ -13,7 +13,7 @@ for entry in "${TEST_MATRIX[@]}"; do
     kind="${entry%% *}"; image="${entry#* }"
     [ -z "$filter" ] || [[ "$image" == *"$filter"* ]] || continue
     case "$kind" in
-        deb:*) pkg="$(ls "$root"/dist/poundsad_*~"${kind#deb:}"_amd64.deb 2>/dev/null | tail -1)"
+        deb:*) pkg="$(ls "$root"/dist/poundsad_*."${kind#deb:}"_amd64.deb 2>/dev/null | tail -1)"
                install='export DEBIAN_FRONTEND=noninteractive; apt-get update -qq && apt-get install -y -qq "/pkg/$P" >/dev/null 2>&1' ;;
         rpm)   pkg="$(ls "$root"/dist/poundsad-*.x86_64.rpm 2>/dev/null | tail -1)"
                install='dnf -y -q install util-linux shadow-utils "/pkg/$P" >/dev/null 2>&1' ;;

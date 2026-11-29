@@ -124,7 +124,8 @@ ubuntu|debian)
         echo "Description: $SUMMARY"
         printf '%s\n' "$DESC" | sed 's/^/ /'
     } > "$root/DEBIAN/control"
-    out="/out/poundsad_${VERSION}-${PKGREL}~${tag}_amd64.deb"
+    # file name with "." where the version has "~": GitHub release assets can't hold a "~"
+    out="/out/poundsad_${VERSION}-${PKGREL}.${tag}_amd64.deb"
     dpkg-deb --root-owner-group -Zxz --build "$root" "$out" >/dev/null
     say "built $(basename "$out")"; dpkg-deb -f "$out" Depends
     ;;

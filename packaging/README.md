@@ -17,8 +17,8 @@ podman, so nothing is installed on the build machine and no root is needed.
 
 | Distribution | File | Tested on |
 |---|---|---|
-| Ubuntu 24.04 and later | `poundsad_<ver>-1~ubuntu24.04_amd64.deb` | Ubuntu 24.04, Ubuntu 26.04 |
-| Debian 13 (trixie) and later | `poundsad_<ver>-1~debian13_amd64.deb` | Debian 13 |
+| Ubuntu 24.04 and later | `poundsad_<ver>-1.ubuntu24.04_amd64.deb` | Ubuntu 24.04, Ubuntu 26.04 |
+| Debian 13 (trixie) and later | `poundsad_<ver>-1.debian13_amd64.deb` | Debian 13 |
 | Fedora 43 and later | `poundsad-<ver>-1.fc43.x86_64.rpm` | Fedora 43, the latest Fedora |
 | Arch Linux | `poundsad-<ver>-1-x86_64.pkg.tar.zst` | Arch Linux (rolling) |
 
