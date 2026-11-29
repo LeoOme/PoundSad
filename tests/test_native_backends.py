@@ -35,8 +35,10 @@ os.environ.update({
     "SOUNDBOARD_INSTANCE_ID": f"test_native_{os.getpid()}",
 })
 if sys.platform == "darwin":
-    RUNTIME = os.path.join(TMP, "run")
-    os.makedirs(RUNTIME, mode=0o700)
+    # The runner's $TMPDIR is long: with the test instance id the socket path would pass the
+    # 104-byte sun_path limit. A user's $TMPDIR + "poundsad/import.sock" is about 70 bytes.
+    RUNTIME = tempfile.mkdtemp(prefix="sbn", dir="/tmp")
+    os.chmod(RUNTIME, 0o700)
     os.environ["XDG_RUNTIME_DIR"] = RUNTIME     # short private path (sun_path is 104 bytes)
 
 from soundboard import app as sbapp  # noqa: E402

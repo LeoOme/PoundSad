@@ -8,8 +8,9 @@ Safety:
 - the socket lives in ``$XDG_RUNTIME_DIR/poundsad`` (macOS: ``$TMPDIR/poundsad``; mode 0700, the
   socket 0600), and every connection is checked with SO_PEERCRED (macOS: getpeereid): only
   processes of this user are served. Windows: a named pipe whose ACL admits only this user
-  (``QLocalServer.UserAccessOption``); a second listener on the same name is refused by the
-  system (first pipe instance), so a live server is never taken over;
+  (``QLocalServer.UserAccessOption``). Windows lets a second server create more instances of
+  a pipe that is already served, so ``start()`` first probes the name and never listens on a
+  live one;
 - only absolute paths of regular, non-empty files with a supported media extension are accepted,
   up to ``max_bytes``; the sound folder is never overwritten (``name (2).ext``...), copies go
   through a ``.part`` file;
@@ -177,6 +178,9 @@ class ImportServer(QObject):
         if not self.path:
             print("soundboard: no $XDG_RUNTIME_DIR: the import socket is off")
             return False
+        if IS_WINDOWS and self._pipe_alive():
+            print(f"soundboard: {self.path} is in use by another process: import socket off")
+            return False
         if not IS_WINDOWS:   # a named pipe has no folder and disappears with its server
             try:
                 self._prepare_dir(os.path.dirname(self.path))
@@ -201,6 +205,14 @@ class ImportServer(QObject):
         self._server = server
         self._owns_path = True
         return True
+
+    def _pipe_alive(self) -> bool:
+        """Windows: does another server answer on our pipe name? (Checked by connecting.)"""
+        probe = QLocalSocket()
+        probe.connectToServer(self._listen_name())
+        alive = probe.waitForConnected(300)
+        probe.abort()
+        return alive
 
     def _listen_name(self) -> str:
         """QLocalServer takes a pipe's bare name on Windows (it adds ``\\\\.\\pipe\\``)."""
