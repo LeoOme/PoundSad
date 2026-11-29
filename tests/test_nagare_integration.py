@@ -3,6 +3,10 @@ against the real PoundSad import server, as the browser extension's "Invia a Pou
 
     NAGARE_DIR=/path/to/nagare python3 tests/test_nagare_integration.py
 
+Stable interface: Nagare's CI runs this exact command (path, name, NAGARE_DIR, exit status 0/1/2)
+on every push. Any change to it must be announced on github.com/ilkebabbaro/nagare first. Here
+it runs in .github/workflows/nagare.yml.
+
 Skipped (exit 2) without NAGARE_DIR. Runs third-party code: point it only at a Nagare checkout
 you trust. Everything runs in a private $XDG_RUNTIME_DIR with its own instance id, so a PoundSad
 that is open on this desktop is never reached. No audio, PipeWire or KDE involved.

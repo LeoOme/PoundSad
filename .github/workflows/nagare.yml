@@ -1,0 +1,67 @@
+# tests/test_nagare_integration.py in CI: the real host code of Nagare
+# (https://github.com/ilkebabbaro/nagare) against this checkout's import server, so a change to
+# PoundSad that breaks "Invia a PoundSad" is caught here. Nagare runs the same test against its own
+# changes (its .github/workflows/ci.yml, job "poundsad"). The test needs no audio, PipeWire or KDE.
+name: Nagare integration
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: "23 5 * * 1"   # weekly: the "latest" job sees a new Nagare or PySide6 before users do
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nagare-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  integration:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    # The "latest" combination only informs: Nagare's main may be mid-work.
+    continue-on-error: ${{ matrix.informative }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Blocking: Nagare's latest release (move it forward when Nagare publishes one) and the
+          # PySide6 that PoundSad is tested with and bundles in its packages.
+          - name: Nagare v1.2.0, PySide6 6.12.0
+            nagare_ref: v1.2.0
+            pyside6: PySide6==6.12.0
+            informative: false
+          - name: Nagare main, latest PySide6 (informative)
+            nagare_ref: main
+            pyside6: PySide6
+            informative: true
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: poundsad
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: ilkebabbaro/nagare
+          ref: ${{ matrix.nagare_ref }}
+          path: nagare
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      # ffmpeg: the test makes its sample sounds with it.
+      - name: Qt libraries for the offscreen platform, and ffmpeg
+        run: >
+          sudo apt-get update -q && sudo apt-get install -yq --no-install-recommends
+          libegl1 libgl1 libxkbcommon0 libfontconfig1 libdbus-1-3 libpulse0 ffmpeg
+      - run: python -m pip install --disable-pip-version-check "${{ matrix.pyside6 }}"
+      # The test exits 2 when it is skipped, which fails this step as it should.
+      - name: Nagare's code against this checkout
+        working-directory: poundsad
+        run: python tests/test_nagare_integration.py
+        env:
+          NAGARE_DIR: ${{ github.workspace }}/nagare
