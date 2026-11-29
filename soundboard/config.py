@@ -1,6 +1,7 @@
 """Persistent sound library and settings.
 
-Storage: ``$XDG_CONFIG_HOME/soundboard/config.json`` (default ``~/.config/soundboard``).
+Storage: ``<config root>/soundboard/config.json``: ``$XDG_CONFIG_HOME`` or ``~/.config`` on Linux,
+``%APPDATA%`` on Windows, ``~/Library/Application Support`` on macOS (platform_support.config_root).
 Writes are atomic (temporary file + ``os.replace``) and debounced, so dragging a volume
 slider does not hammer the disk; pending changes are flushed on
 ``QCoreApplication.aboutToQuit`` (or call :meth:`Library.flush`).
@@ -48,7 +49,7 @@ _ENUM_FIELDS = {
 _BOOL_FIELDS = ("monitor_enabled", "mic_enabled", "hotkeys_enabled", "start_minimized", "close_to_tray",
                 "tray_notice_shown")
 _VOLUME_FIELDS = ("monitor_volume", "mic_volume")
-_OPT_STR_FIELDS = ("monitor_device", "mic_source", "window_geometry", "download_dir")
+_OPT_STR_FIELDS = ("monitor_device", "mic_source", "mic_passthrough", "window_geometry", "download_dir")
 DOWNLOAD_SUBDIR = "soundboard"
 
 
@@ -94,7 +95,13 @@ class Settings:
     monitor_device: str | None = None    # QAudioDevice.id() decoded; None = system default
     monitor_volume: float = 0.8
     mic_enabled: bool = False
-    mic_source: str | None = None        # PipeWire node.name of a source
+    # Linux: PipeWire node.name of the source the recording apps use (sounds are injected there).
+    # Windows/macOS: QAudioDevice id of the virtual cable OUTPUT the sounds are played into
+    # (None = pick a known virtual cable automatically, see device_router.py).
+    mic_source: str | None = None
+    # Windows/macOS only: QAudioDevice id of the real microphone mixed into the virtual cable
+    # (so the apps recording from the cable hear the voice too); None = not mixed.
+    mic_passthrough: str | None = None
     mic_volume: float = 0.8
     window_geometry: str | None = None   # base64 of QMainWindow.saveGeometry()
     download_dir: str | None = None      # web downloads; None = <Music folder>/soundboard
@@ -107,9 +114,8 @@ class Settings:
 
 
 def config_dir() -> Path:
-    base = os.environ.get("XDG_CONFIG_HOME") or ""
-    root = Path(base) if base and os.path.isabs(base) else Path.home() / ".config"
-    return root / "soundboard"
+    from .platform_support import config_root
+    return config_root() / "soundboard"
 
 
 def default_download_dir() -> Path:

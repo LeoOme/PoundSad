@@ -5,8 +5,11 @@ any client. The protocol (JSON lines over a UNIX socket in ``$XDG_RUNTIME_DIR``,
 in docs/IMPORT_PROTOCOL.md; a stdlib-only client is in import_client.py.
 
 Safety:
-- the socket lives in ``$XDG_RUNTIME_DIR/poundsad`` (mode 0700, the socket 0600), and every
-  connection is checked with SO_PEERCRED: only processes of this user are served;
+- the socket lives in ``$XDG_RUNTIME_DIR/poundsad`` (macOS: ``$TMPDIR/poundsad``; mode 0700, the
+  socket 0600), and every connection is checked with SO_PEERCRED (macOS: getpeereid): only
+  processes of this user are served. Windows: a named pipe whose ACL admits only this user
+  (``QLocalServer.UserAccessOption``); a second listener on the same name is refused by the
+  system (first pipe instance), so a live server is never taken over;
 - only absolute paths of regular, non-empty files with a supported media extension are accepted,
   up to ``max_bytes``; the sound folder is never overwritten (``name (2).ext``...), copies go
   through a ``.part`` file;
@@ -34,6 +37,7 @@ from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from . import APP_NAME, __version__, config
 from .i18n import tr
 from .import_client import MAX_LINE, PROTOCOL_VERSION, socket_path
+from .platform_support import IS_MACOS, IS_WINDOWS
 from .web_import import _fmt_limit, _unique_target, sanitize_filename
 
 MAX_BYTES = 4 * 1024 ** 3          # 4 GiB: only the audio is decoded, but videos can be big
@@ -92,6 +96,8 @@ class _Conn:
 
 
 def _peer_uid(fd: int) -> int | None:
+    if IS_MACOS:
+        return _peer_uid_bsd(fd)
     try:
         s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM, fileno=os.dup(fd))
     except OSError:
@@ -103,6 +109,24 @@ def _peer_uid(fd: int) -> int | None:
         return None
     finally:
         s.close()
+
+
+def _peer_uid_bsd(fd: int) -> int | None:
+    """macOS has no SO_PEERCRED: libc ``getpeereid()``."""
+    try:
+        import ctypes
+        import ctypes.util
+        libc = ctypes.CDLL(ctypes.util.find_library("c") or "libc.dylib", use_errno=True)
+        uid, gid = ctypes.c_uint32(), ctypes.c_uint32()
+        if libc.getpeereid(ctypes.c_int(fd), ctypes.byref(uid), ctypes.byref(gid)) != 0:
+            return None
+        return int(uid.value)
+    except (OSError, AttributeError):
+        return None
+
+
+def _own_uid() -> int | None:
+    return os.getuid() if hasattr(os, "getuid") else None
 
 
 def _clean_text(value, limit: int) -> str | None:
@@ -153,28 +177,36 @@ class ImportServer(QObject):
         if not self.path:
             print("soundboard: no $XDG_RUNTIME_DIR: the import socket is off")
             return False
-        try:
-            self._prepare_dir(os.path.dirname(self.path))
-            if not self._clear_stale(self.path):
-                print(f"soundboard: {self.path} is in use by another process: import socket off")
+        if not IS_WINDOWS:   # a named pipe has no folder and disappears with its server
+            try:
+                self._prepare_dir(os.path.dirname(self.path))
+                if not self._clear_stale(self.path):
+                    print(f"soundboard: {self.path} is in use by another process: import socket off")
+                    return False
+            except OSError as exc:
+                print(f"soundboard: import socket {self.path}: {exc}")
                 return False
-        except OSError as exc:
-            print(f"soundboard: import socket {self.path}: {exc}")
-            return False
         server = QLocalServer(self)
         server.setSocketOptions(QLocalServer.SocketOption.UserAccessOption)
         server.newConnection.connect(self._on_new_connection)
-        if not server.listen(self.path):
+        if not server.listen(self._listen_name()):
             print(f"soundboard: cannot listen on {self.path}: {server.errorString()}")
             server.deleteLater()
             return False
-        try:
-            os.chmod(self.path, 0o600)
-        except OSError:
-            pass
+        if not IS_WINDOWS:
+            try:
+                os.chmod(self.path, 0o600)
+            except OSError:
+                pass
         self._server = server
         self._owns_path = True
         return True
+
+    def _listen_name(self) -> str:
+        """QLocalServer takes a pipe's bare name on Windows (it adds ``\\\\.\\pipe\\``)."""
+        if IS_WINDOWS and self.path.startswith("\\\\.\\pipe\\"):
+            return self.path[len("\\\\.\\pipe\\"):]
+        return self.path
 
     def is_listening(self) -> bool:
         return self._server is not None and self._server.isListening()
@@ -189,7 +221,7 @@ class ImportServer(QObject):
         if server is not None:
             server.close()
             server.deleteLater()
-        if self._owns_path:
+        if self._owns_path and not IS_WINDOWS:   # a named pipe is gone with its server
             self._owns_path = False
             try:
                 st = os.lstat(self.path)
@@ -197,6 +229,7 @@ class ImportServer(QObject):
                     os.unlink(self.path)
             except OSError:
                 pass
+        self._owns_path = False
         self._cancel.set()
         self._pool.shutdown(wait=True, cancel_futures=True)
         self._drain()
@@ -245,7 +278,7 @@ class ImportServer(QObject):
             sock = server.nextPendingConnection()
             if sock is None:
                 return
-            if _peer_uid(int(sock.socketDescriptor())) != os.getuid():
+            if not IS_WINDOWS and _peer_uid(int(sock.socketDescriptor())) != _own_uid():
                 sock.abort()
                 sock.deleteLater()
                 continue
@@ -422,7 +455,9 @@ class ImportServer(QObject):
             except FileExistsError:
                 continue
             except OSError as exc:
-                if exc.errno in (errno.EXDEV, errno.EPERM, errno.EMLINK, errno.ENOTSUP, errno.EOPNOTSUPP):
+                # EINVAL/EACCES: Windows volumes without hard links (FAT, exFAT, network shares)
+                if exc.errno in (errno.EXDEV, errno.EPERM, errno.EMLINK, errno.ENOTSUP, errno.EOPNOTSUPP,
+                                 errno.EINVAL, errno.EACCES):
                     return None
                 raise
         raise OSError(errno.EEXIST, tr("no free file name available"))

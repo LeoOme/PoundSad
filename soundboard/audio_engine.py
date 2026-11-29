@@ -86,7 +86,10 @@ from __future__ import annotations
 
 import os
 
-os.environ.setdefault("QT_AUDIO_BACKEND", "pulseaudio")
+from .platform_support import IS_LINUX, ffmpeg_exe  # noqa: E402  (no Qt import)
+
+if IS_LINUX:   # Windows/macOS: Qt's native backend (WASAPI / CoreAudio) is the right one
+    os.environ.setdefault("QT_AUDIO_BACKEND", "pulseaudio")
 # The app never decodes video: skip the FFmpeg plugin's hardware-decoder probing (CUDA/VAAPI),
 # which costs ~550 ms of GUI-thread time on the first QtMultimedia call on this machine.
 os.environ.setdefault("QT_FFMPEG_DECODING_HW_DEVICE_TYPES", ",")
@@ -510,7 +513,7 @@ class _DecodeJob(QObject):
         proc.readyReadStandardOutput.connect(self._on_ffmpeg_output)
         proc.finished.connect(lambda *_: self._on_ffmpeg_finished())
         proc.errorOccurred.connect(lambda *_: self._on_ffmpeg_error())
-        proc.start("ffmpeg", ["-nostdin", "-v", "error", "-i", self.path, "-vn", "-sn",
+        proc.start(ffmpeg_exe(), ["-nostdin", "-v", "error", "-i", self.path, "-vn", "-sn",
                               "-f", "s16le", "-acodec", "pcm_s16le", "-ac", str(CHANNELS),
                               "-ar", str(SAMPLE_RATE), "-"])
 
@@ -618,7 +621,7 @@ class _FFmpegRun(QObject):
         proc.errorOccurred.connect(lambda *_: self._on_error())
         if self._stdin is not None:
             proc.started.connect(self._feed)
-        proc.start("ffmpeg", self.args)
+        proc.start(ffmpeg_exe(), self.args)
 
     def _feed(self) -> None:
         proc = self._proc
@@ -1426,6 +1429,9 @@ class AudioEngine(QObject):
         self._media_devices = QMediaDevices(self)
         self._outputs: list[QAudioDevice] = []
         self._inject_ready: bool | None = None   # None = unknown, trust QMediaDevices
+        # Output device of the "mic copy": the internal PipeWire sink on Linux; on Windows/macOS
+        # the virtual cable chosen by device_router (set_mic_device).
+        self._mic_device_id = INJECT_SINK_NAME
         self._refresh_devices()
         self._media_devices.audioOutputsChanged.connect(self._refresh_devices)
 
@@ -1547,6 +1553,27 @@ class AudioEngine(QObject):
                 self._refresh_devices()
             else:
                 # Streams of a removed sink get moved to the default output: stop them.
+                self._drop_kind(KIND_MIC)
+        except Exception:
+            traceback.print_exc()
+        finally:
+            self._emit_changes()
+
+    def set_mic_device(self, device_id: str | None) -> None:
+        """Windows/macOS (connect ``DeviceRouter.device_changed`` here): the output device the
+        "mic copy" of every voice is played into, i.e. the virtual cable; None = there is
+        none, so no mic copy is played (never the default output: that would be the user's
+        headphones or speakers)."""
+        try:
+            changed = device_id != self._mic_device_id or self._inject_ready is not bool(device_id)
+            if device_id:
+                if changed:
+                    self._drop_kind(KIND_MIC)   # running mic copies stay on the old device otherwise
+                self._mic_device_id = device_id
+                self._inject_ready = True
+                self._refresh_devices()
+            else:
+                self._inject_ready = False
                 self._drop_kind(KIND_MIC)
         except Exception:
             traceback.print_exc()
@@ -2020,12 +2047,14 @@ class AudioEngine(QObject):
     def _inject_device(self) -> QAudioDevice | None:
         if self._inject_ready is False:
             return None
+        wanted = self._mic_device_id
         for dev in self._outputs:
-            if _device_id(dev) == INJECT_SINK_NAME:
+            if _device_id(dev) == wanted:
                 return dev
-        for dev in self._outputs:   # fallback: some backends expose the name only in the description
-            if INJECT_SINK_NAME in dev.description():
-                return dev
+        if wanted == INJECT_SINK_NAME:
+            for dev in self._outputs:   # fallback: some backends expose the name only in the description
+                if INJECT_SINK_NAME in dev.description():
+                    return dev
         return None
 
     def _gains(self, sound_volume: float) -> dict[str, float]:

@@ -4,17 +4,19 @@
 [project]
 name = "poundsad"
 version = "0.3.0"
-description = "Low-latency soundboard for Linux/PipeWire that plays sounds into your microphone"
+description = "Low-latency soundboard that plays sounds into your microphone (Linux/PipeWire; Windows and macOS experimental)"
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
 requires-python = ">=3.10"
 dependencies = ["PySide6"]   # with QtMultimedia; tested with 6.12
-keywords = ["soundboard", "pipewire", "linux", "kde", "microphone"]
+keywords = ["soundboard", "pipewire", "linux", "kde", "windows", "macos", "microphone"]
 classifiers = [
     "Environment :: X11 Applications :: Qt",
     "Intended Audience :: End Users/Desktop",
     "Operating System :: POSIX :: Linux",
+    "Operating System :: Microsoft :: Windows",
+    "Operating System :: MacOS",
     "Programming Language :: Python :: 3",
     "Topic :: Multimedia :: Sound/Audio",
 ]

@@ -1,4 +1,4 @@
-"""PoundSad: a soundboard for Linux PipeWire desktops."""
+"""PoundSad: a soundboard that plays into your microphone (Linux PipeWire; Windows and macOS)."""
 
 __version__ = "0.3.0"
 

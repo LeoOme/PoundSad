@@ -23,6 +23,7 @@ from array import array
 from PySide6.QtCore import QObject, QProcess, QTimer, Signal
 
 from .i18n import tr
+from .platform_support import ffmpeg_exe
 
 WAVEFORM_BUCKETS = 2000
 WAVEFORM_RATE = 8000
@@ -109,7 +110,7 @@ class WaveformLoader(QObject):
         proc.readyReadStandardError.connect(self._on_stderr)
         proc.finished.connect(lambda *_: self._on_finished())
         proc.errorOccurred.connect(lambda *_: self._on_error())
-        proc.start("ffmpeg", ["-nostdin", "-v", "error", "-i", self._path, "-vn", "-sn", "-dn",
+        proc.start(ffmpeg_exe(), ["-nostdin", "-v", "error", "-i", self._path, "-vn", "-sn", "-dn",
                               "-ac", "1", "-ar", str(WAVEFORM_RATE), "-f", "s16le",
                               "-acodec", "pcm_s16le", "-"])
 

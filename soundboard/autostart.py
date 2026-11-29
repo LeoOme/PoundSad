@@ -1,4 +1,14 @@
-"""Start at login through an XDG autostart entry.
+"""Start at login: an XDG autostart entry (Linux), the ``Run`` registry key (Windows) or a
+LaunchAgent (macOS).
+
+Windows: the value ``HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run\\PoundSad``
+(``platform_support.WINDOWS_RUN_VALUE``; the installer's "start at login" task and its
+uninstaller use the same name) holds ``"<PoundSad.exe>" --minimized``. macOS:
+``~/Library/LaunchAgents/<MAC_BUNDLE_ID>.plist`` with ``RunAtLoad``. In both cases the entry
+existing means start at login is enabled, and ``refresh()`` re-points it at the current
+executable (the app was moved or updated).
+
+Linux:
 
 The file ``$XDG_CONFIG_HOME/autostart/soundboard.desktop`` (default ``~/.config/autostart``) is the
 single source of truth: it exists <=> start at login is enabled. No Qt here, so install.sh can use it:
@@ -147,13 +157,147 @@ def desktop_entry(python: str | None = None) -> str:
     ])
 
 
+# ============================================================================ Windows
+_RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
+_winreg = None   # the winreg module, loaded lazily (tests inject a fake)
+
+
+def _reg():
+    global _winreg
+    if _winreg is None:
+        import winreg
+        _winreg = winreg
+    return _winreg
+
+
+def _win_quote(arg: str) -> str:
+    """One argument of a Windows command line (CommandLineToArgvW rules)."""
+    if arg and not any(c in arg for c in ' \t"'):
+        return arg
+    out, backslashes = ['"'], 0
+    for c in arg:
+        if c == "\\":
+            backslashes += 1
+            continue
+        if c == '"':
+            out.append("\\" * (backslashes * 2 + 1) + '"')
+        else:
+            out.append("\\" * backslashes + c)
+        backslashes = 0
+    out.append("\\" * (backslashes * 2) + '"')
+    return "".join(out)
+
+
+def windows_command() -> str:
+    """Command stored in the Run key. From source (no installer) ``pythonw -m soundboard``
+    needs the project folder on sys.path, and a Run entry has no working directory: ``-c``."""
+    from .platform_support import app_command, is_frozen
+    argv = app_command()
+    if not is_frozen() and argv[1:] == ["-m", "soundboard"]:
+        code = (f"import sys; sys.path.insert(0, {str(project_dir())!r}); "
+                "from soundboard.app import main; sys.exit(main())")
+        argv = [argv[0], "-c", code]
+    return " ".join(_win_quote(a) for a in argv) + " --minimized"
+
+
+def _win_is_enabled() -> bool:
+    from .platform_support import WINDOWS_RUN_VALUE
+    reg = _reg()
+    try:
+        with reg.OpenKey(reg.HKEY_CURRENT_USER, _RUN_KEY, 0, reg.KEY_READ) as key:
+            reg.QueryValueEx(key, WINDOWS_RUN_VALUE)
+            return True
+    except OSError:
+        return False
+
+
+def _win_set_enabled(on: bool) -> None:
+    from .platform_support import WINDOWS_RUN_VALUE
+    reg = _reg()
+    if not on:
+        try:
+            with reg.OpenKey(reg.HKEY_CURRENT_USER, _RUN_KEY, 0, reg.KEY_SET_VALUE) as key:
+                reg.DeleteValue(key, WINDOWS_RUN_VALUE)
+        except FileNotFoundError:
+            pass
+        return
+    with reg.CreateKeyEx(reg.HKEY_CURRENT_USER, _RUN_KEY, 0, reg.KEY_SET_VALUE) as key:
+        reg.SetValueEx(key, WINDOWS_RUN_VALUE, 0, reg.REG_SZ, windows_command())
+
+
+# ============================================================================ macOS
+def launch_agent_path() -> Path:
+    from .platform_support import MAC_BUNDLE_ID
+    return Path.home() / "Library" / "LaunchAgents" / f"{MAC_BUNDLE_ID}.plist"
+
+
+def launch_agent() -> bytes:
+    import plistlib
+    from .platform_support import MAC_BUNDLE_ID, app_command, is_frozen
+    agent = {
+        "Label": MAC_BUNDLE_ID,
+        "ProgramArguments": [*app_command(), "--minimized"],
+        "RunAtLoad": True,
+        "ProcessType": "Interactive",
+        "LimitLoadToSessionType": "Aqua",   # GUI login only (not ssh sessions)
+    }
+    if not is_frozen():
+        agent["WorkingDirectory"] = str(project_dir())
+    return plistlib.dumps(agent)
+
+
+def _write_atomic(path: Path, data: bytes, mode: int = 0o644) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.tmp-{os.getpid()}")
+    try:
+        with open(tmp, "wb") as fh:
+            fh.write(data)
+        os.chmod(tmp, mode)
+        os.replace(tmp, path)
+    except OSError:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        raise
+
+
+# ============================================================================ dispatch
+def entry_location() -> str:
+    """Where the entry lives, for messages."""
+    from .platform_support import IS_MACOS, IS_WINDOWS, WINDOWS_RUN_VALUE
+    if IS_WINDOWS:
+        return f"HKEY_CURRENT_USER\\{_RUN_KEY}\\{WINDOWS_RUN_VALUE}"
+    if IS_MACOS:
+        return str(launch_agent_path())
+    return str(autostart_path())
+
+
 def is_enabled() -> bool:
+    from .platform_support import IS_MACOS, IS_WINDOWS
+    if IS_WINDOWS:
+        return _win_is_enabled()
+    if IS_MACOS:
+        return launch_agent_path().is_file()
     return autostart_path().is_file()
 
 
 def set_enabled(on: bool, python: str | None = None) -> None:
     """Create (or rewrite) / remove the autostart entry. Raises OSError on failure.
-    ``python``: interpreter for ``Exec`` (default: _python())."""
+    ``python``: interpreter for ``Exec`` (Linux; default: _python())."""
+    from .platform_support import IS_MACOS, IS_WINDOWS
+    if IS_WINDOWS:
+        _win_set_enabled(on)
+        return
+    if IS_MACOS:
+        if on:
+            _write_atomic(launch_agent_path(), launch_agent())
+        else:
+            try:
+                launch_agent_path().unlink()
+            except FileNotFoundError:
+                pass
+        return
     path = autostart_path()
     if not on:
         try:
@@ -180,8 +324,12 @@ def refresh() -> bool:
     """Rewrite the entry if autostart is enabled (e.g. the project folder moved). Returns is_enabled().
     An absolute interpreter already in the entry is kept (install.sh runs this with the system
     python3, the app may run in a venv)."""
+    from .platform_support import IS_LINUX
     if is_enabled():
-        set_enabled(True, None if packaged_launcher() else _existing_python())
+        if IS_LINUX:
+            set_enabled(True, None if packaged_launcher() else _existing_python())
+        else:
+            set_enabled(True)
         return True
     return False
 
@@ -196,7 +344,7 @@ def _main(argv: list[str]) -> int:
             set_enabled(False)
         elif arg == "--refresh":
             if refresh():
-                print(tr("Start at login updated: {path}", path=autostart_path()))
+                print(tr("Start at login updated: {path}", path=entry_location()))
             return 0
         elif arg != "--status":
             print(tr("Usage: {command}",
@@ -204,11 +352,11 @@ def _main(argv: list[str]) -> int:
                   file=sys.stderr)
             return 2
     except OSError as exc:
-        print(tr("Couldn't change start at login ({path}): {error}", path=autostart_path(), error=exc),
+        print(tr("Couldn't change start at login ({path}): {error}", path=entry_location(), error=exc),
               file=sys.stderr)
         return 1
-    print(tr("Start at login: on ({path})", path=autostart_path()) if is_enabled()
-          else tr("Start at login: off ({path})", path=autostart_path()))
+    print(tr("Start at login: on ({path})", path=entry_location()) if is_enabled()
+          else tr("Start at login: off ({path})", path=entry_location()))
     return 0
 
 
