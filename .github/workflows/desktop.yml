@@ -1,11 +1,19 @@
-# Windows and macOS installers (packaging/desktop/). Builds on demand and for v* tags; a tag
-# also attaches the installers to its GitHub Release. Linux packages: packaging/build.sh.
+# Windows and macOS installers (packaging/desktop/). Builds on demand, for v* tags and for work
+# branches that change the packaging; a tag also attaches the installers to its GitHub Release.
+# Linux packages: packaging/build.sh.
 name: Desktop installers
 
 on:
   workflow_dispatch:
   push:
     tags: ["v*"]
+    # Work branches that change the packaging build it too (GitHub ignores the path filter for
+    # tag pushes, so every v* tag still builds and releases). workflow_dispatch only works once
+    # this file is on the default branch.
+    branches-ignore: [main]
+    paths:
+      - "packaging/desktop/**"
+      - ".github/workflows/desktop.yml"
 
 permissions:
   contents: read
