@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Hardened runtime entitlements of PoundSad.app (used by build_dmg.sh when it signs with a
+     Developer ID; ad-hoc builds run without the hardened runtime and don't need them). -->
+<plist version="1.0">
+<dict>
+    <!-- microphone pass-through (with NSMicrophoneUsageDescription in Info.plist) -->
+    <key>com.apple.security.device.audio-input</key>
+    <true/>
+    <!-- Python ctypes callbacks (libffi closures), e.g. the Carbon hotkey event handler -->
+    <key>com.apple.security.cs.allow-unsigned-executable-memory</key>
+    <true/>
+</dict>
+</plist>

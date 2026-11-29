@@ -1,0 +1,4 @@
+# License texts: hashed by fetch_ffmpeg.py, keep them byte for byte (no CRLF on Windows)
+licenses/*.txt -text
+# Shell scripts keep LF line ends on every checkout
+*.sh text eol=lf

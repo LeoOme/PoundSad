@@ -1,0 +1,5 @@
+# Never commit build outputs of the desktop builds (they go to build/ and dist/ at the top level)
+*.ico
+*.icns
+*.iconset/
+*.dmg
