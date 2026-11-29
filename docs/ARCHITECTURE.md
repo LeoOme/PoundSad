@@ -363,7 +363,8 @@ specified in [IMPORT_PROTOCOL.md](IMPORT_PROTOCOL.md); this section covers the i
   `library.add_sound()` runs only in the GUI thread. With `move`, the source is deleted only after
   the sound has been added. If adding fails, a copy is removed.
 - **UI:** `imported(id, name, source, show)` shows the "Added from …" toast and selects the sound;
-  `failed(message)` shows an error toast.
+  `failed(message)` shows an error toast, except when the client already disconnected (it
+  cancelled, so the failure is expected).
 - **Shutdown:** a copy in progress is cancelled and its `.part` removed. Imports that already
   finished are still added, so no copied file is left out of the library.
 

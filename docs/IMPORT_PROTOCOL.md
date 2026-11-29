@@ -197,6 +197,9 @@ a send, call `client.abort()` from another thread. The blocked call then raises
   a cancel that lands between two files of a batch stop the batch too.
 - **After `close()`:** the client connects again, and works normally.
 - **The copy already started:** PoundSad finishes it and adds the sound. Only the answer is lost.
+- **A file still waiting in PoundSad's queue:** if the client removes it after cancelling (Nagare
+  does), the import fails when its turn comes. PoundSad shows no error for it, because the client
+  that sent it is gone, and leaves no file behind.
 - **No request in progress:** called before `connect()`, `abort()` does nothing.
 
 A client written from scratch gets the same effect with `shutdown(SHUT_RDWR)` on its socket.

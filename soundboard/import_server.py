@@ -490,7 +490,9 @@ class ImportServer(QObject):
                                                   name=job.name or Path(job.path).stem, error=exc))
         if err is not None:
             job.conn.send(self._error(job.rid, err))
-            if err.code != "shutting_down":
+            # No error notice when the client is gone: it cancelled (Nagare removes the file it
+            # handed over), so the failure is expected and nobody is waiting for it.
+            if err.code != "shutting_down" and job.conn.alive:
                 self.failed.emit(err.message)
             return
         if job.remove_after_add and job.remove_after_add != job.final:
