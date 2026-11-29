@@ -1,6 +1,6 @@
 """PoundSad: a soundboard for Linux PipeWire desktops."""
 
-__version__ = "0.2.0"
+__version__ = "0.2.1"
 
 # User-visible application name. Internal identifiers (package "soundboard", config dir
 # ~/.config/soundboard, desktop file id, KGlobalAccel component, PipeWire sink name) stay
