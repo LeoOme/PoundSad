@@ -23,6 +23,7 @@ concurrency:
 env:
   PYTHONUNBUFFERED: "1"
   PIP_DISABLE_PIP_VERSION_CHECK: "1"
+  PYTHONUTF8: "1"   # Windows consoles are cp1252: the tests print ⌘, «», …
 
 jobs:
   linux:
@@ -55,8 +56,8 @@ jobs:
                    test_platform_port test_router_logic test_waveform test_hotkeys_native test_hotkeys_watchdog; do
             echo "::group::$t"
             # a private session bus: nothing reaches a real desktop, gdbus finds a bus
-            timeout 300 dbus-run-session -- python "$t.py"
-            code=$?
+            code=0
+            timeout 300 dbus-run-session -- python "$t.py" || code=$?   # bash -e: don't stop at the first failure
             echo "::endgroup::"
             if [ $code -ne 0 ]; then echo "::error::$t failed (exit $code)"; rc=1; fi
           done
@@ -107,8 +108,8 @@ jobs:
           rc=0
           for t in test_config_hotkeys test_i18n test_hotkeys_native test_native_backends; do
             echo "::group::$t"
-            timeout 300 python "$t.py"
-            code=$?
+            code=0
+            python "$t.py" || code=$?   # macOS has no timeout(1): the job's timeout-minutes bounds it
             echo "::endgroup::"
             if [ $code -ne 0 ]; then echo "::error::$t failed (exit $code)"; rc=1; fi
           done

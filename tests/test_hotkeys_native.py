@@ -220,20 +220,22 @@ check("macOS 15.0/15.1 refuse Option/Shift-only hotkeys",
       and not macos_refuses_modifiers(MAC_SHIFT, (15, 0)) and not macos_refuses_modifiers(0, (15, 0)))
 
 # ============================================================== 1) no backend (Linux)
+# (Windows/macOS have a real backend here: test_native_backends.py covers it)
 lib = Library(os.path.join(tmp, "cfg0"))
-plain = NativeHotkeyController(lib, FakeEngine())
-pump(0.05)
-check("Linux: no backend, not available", not plain.is_available() and plain.backend_name() == "none")
-check("Linux: unavailable reason", plain.unavailable_reason()
-      == "Scorciatoie globali non disponibili su questo sistema", str(plain.unavailable_reason()))
-check("Linux: API safe without backend", plain.failed_bindings() == {} and plain.system_conflict("Ctrl+F1") is None
-      and plain.binding_problem("Ctrl+F1") is None)
-plain.set_capturing(True)
-plain.set_capturing(False)
-plain.resync()
-plain.shutdown()
-plain.shutdown()
-check("Linux: shutdown idempotent", not plain.is_available())
+if sys.platform.startswith("linux"):
+    plain = NativeHotkeyController(lib, FakeEngine())
+    pump(0.05)
+    check("Linux: no backend, not available", not plain.is_available() and plain.backend_name() == "none")
+    check("Linux: unavailable reason", plain.unavailable_reason()
+          == "Scorciatoie globali non disponibili su questo sistema", str(plain.unavailable_reason()))
+    check("Linux: API safe without backend", plain.failed_bindings() == {} and plain.system_conflict("Ctrl+F1") is None
+          and plain.binding_problem("Ctrl+F1") is None)
+    plain.set_capturing(True)
+    plain.set_capturing(False)
+    plain.resync()
+    plain.shutdown()
+    plain.shutdown()
+    check("Linux: shutdown idempotent", not plain.is_available())
 
 
 class BrokenBackend(FakeBackend):
