@@ -121,7 +121,7 @@ Out of scope:
   - [x] review approved (round 1: 3 important issues fixed with regression tests, round 2: 1 more fixed);
   - [x] the user has tried it on the real desktop ("funziona tutto").
 
-### Step 3 · Docs, packaging, release prep — status: done (confirmed by the user 2026-11-30); release pending an explicit "pubblica"
+### Step 3 · Docs, packaging, release prep — status: done; released as v0.3.0 (2026-11-30)
 
 - **Covers:** R9. **Depends on:** Step 2.
 - **Work:**
