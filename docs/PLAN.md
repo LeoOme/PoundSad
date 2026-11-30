@@ -159,10 +159,29 @@ Not a planned step: PR #3 by ilkebabbaro (branch `port-windows-macos`, from v0.3
     (installers, attached to `v*` releases), Dependabot.
 - **Linux:** behaviour unchanged; the import protocol on Linux is identical.
 
+## CI changes after the merge (2026-11-30)
+
+- **PR #4** (Dependabot, merge `de4a432`): `nagare.yml` moves to `actions/checkout@v7` and
+  `actions/setup-python@v7`, the versions the port's workflows already use. Its triggers have no
+  `pull_request_target`/`workflow_run`, so checkout v7's new restriction does not apply.
+- **macOS arm64 runners:** GitHub often has none free and cancels the job before any step runs
+  ("not acquired by Runner"), which made the Tests run fail on 3 pushes out of 3.
+  - `continue-on-error` on that job (`628006b`) did not help: a job cancelled for lack of a runner
+    still fails the run.
+  - Fix (`5d1578b`): the macOS arm64 native tests moved to `.github/workflows/macos-arm64.yml`,
+    weekly (Mondays 06:17 UTC) and on demand (workflow_dispatch). `tests.yml` keeps Linux,
+    Windows x64 and macOS x86_64 on every push and PR. The steps are copied from `tests.yml`'s
+    native job: keep the two in sync.
+  - When the weekly run is cancelled that way, re-run it (Actions → macOS arm64 tests).
+  - Checked: on `5d1578b` Tests, Nagare integration and a manual macOS arm64 run are all green.
+- **Not changed:** `desktop.yml` still builds the macOS arm64 DMG on every `v*` tag. A missing
+  arm64 runner there blocks the release job: re-run the cancelled job before the release is final.
+
 ## Status — merged; not released
 
 - **Verified:**
   - [x] PR CI green on Linux, Windows x64, macOS arm64, macOS x86_64, and Nagare (v1.2.0, main);
+  - [x] CI on `main` after the CI changes (`5d1578b`): all green, incl. a manual macOS arm64 run;
   - [x] `tests/run_all.sh` on `main` after the merge, PoundSad closed: 22/22 scripts green, incl.
         Nagare integration 18/18 against both Nagare v1.2.0 and main (2026-11-30);
   - [x] review before merge limited to workflows, import protocol, config and docs.
