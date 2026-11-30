@@ -53,7 +53,7 @@ jobs:
           rc=0
           for t in check_hotkey_format test_config_hotkeys test_config_edits test_ui_clicks test_editor_ui \
                    test_language_card test_i18n test_tray_autostart test_packaging_mode test_import_server \
-                   test_platform_port test_router_logic test_waveform test_hotkeys_native test_hotkeys_watchdog; do
+                   test_platform_port test_router_logic test_waveform test_engine_fx test_hotkeys_native test_hotkeys_watchdog; do
             echo "::group::$t"
             # a private session bus: nothing reaches a real desktop, gdbus finds a bus
             code=0

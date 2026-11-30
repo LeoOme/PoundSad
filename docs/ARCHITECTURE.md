@@ -330,12 +330,16 @@ action ids and engine calls) and syncs the Library through a `_Backend`:
   Dock icon arrive as `QFileOpenEvent`, also before the window exists. `_FileOpenFilter` queues
   them until `launch()` is done; a link that started the app is handled like a command-line link.
   Clicking the Dock icon while the window is hidden shows it again.
+- **Helper programs.** ffmpeg is always `platform_support.ffmpeg_exe()` (the bundled copy in the
+  installers). `subprocess` calls of it pass `no_window_kwargs()`, so a windowed Windows app
+  does not flash a console (QProcess needs nothing).
 - **Windows.** The single-instance and import servers use `QLocalServer.UserAccessOption`
   (the pipe's ACL admits only this user); named pipes are machine wide, so their names carry the
   user name. `commitDataRequest` flushes the config at logout. The app sets its own
   AppUserModelID (taskbar grouping, notifications).
 - **Smoke test.** `SOUNDBOARD_SMOKE_TEST=1` builds everything with a temporary config, runs
-  `ffmpeg -version`, and prints `SMOKE OK …` (also into `$SOUNDBOARD_SMOKE_TEST_OUT`, since a
+  `ffmpeg -version`, checks that ffmpeg has every filter of the editor's chain
+  (`SMOKE_FILTERS`; rubberband is reported, not required), and prints `SMOKE OK …` (also into `$SOUNDBOARD_SMOKE_TEST_OUT`, since a
   windowed Windows exe has no stdout) or `SMOKE FAIL …`. The installers' CI runs it on the
   frozen app.
 - **Packaging.** PyInstaller bundles, the Inno Setup script and the DMG script are in

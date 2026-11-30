@@ -651,23 +651,35 @@ def _smoke_test_setup() -> bool:
     return True
 
 
+SMOKE_FILTERS = ("areverse", "aecho", "afftfilt", "acrusher", "bass", "highpass", "lowpass", "asplit",
+                 "amix", "alimiter", "afade", "atrim", "astats", "atempo", "asetrate", "aresample",
+                 "aformat", "volume")
+
+
 def _smoke_test_report(parts: Components) -> int:
     """Checks that only a real installation can fail (bundled ffmpeg, Qt plugins, hotkey
     backend); writes one line to stdout and to ``$SOUNDBOARD_SMOKE_TEST_OUT``."""
     from PySide6.QtMultimedia import QMediaDevices
-    from .platform_support import ffmpeg_exe
+    from .platform_support import ffmpeg_exe, no_window_kwargs
     ffmpeg = ffmpeg_exe()
     problems = []
     version = "?"
     try:
-        kw = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)} if IS_WINDOWS else {}
         out = subprocess.run([ffmpeg, "-hide_banner", "-version"], capture_output=True, timeout=30,
-                             text=True, **kw)
+                             text=True, **no_window_kwargs())
         version = (out.stdout.splitlines() or ["?"])[0].strip()
         if out.returncode != 0:
             problems.append(f"ffmpeg exit {out.returncode}")
     except (OSError, subprocess.SubprocessError) as exc:
         problems.append(f"ffmpeg: {exc}")
+    # Filters of the editor's chain (audio_engine.py). rubberband (pitch/speed quality) is
+    # optional: without it the engine uses asetrate+atempo; the line says which one is used.
+    from . import audio_engine
+    filters = audio_engine._ffmpeg_filters()
+    missing = sorted(set(SMOKE_FILTERS) - filters)
+    if missing:
+        problems.append("ffmpeg lacks filters: " + ", ".join(missing))
+    rubberband = "yes" if "rubberband" in filters else "no"
     try:
         outputs = len(QMediaDevices.audioOutputs())
     except Exception as exc:
@@ -679,7 +691,8 @@ def _smoke_test_report(parts: Components) -> int:
         reason = hk.unavailable_reason() if hk is not None else "controller not created"
         problems.append(f"hotkeys ({backend}): {reason}")
     status = "FAIL " + "; ".join(problems) if problems else "OK"
-    line = (f"SMOKE {status} ffmpeg={ffmpeg} ffmpeg_version={version!r} outputs={outputs} "
+    line = (f"SMOKE {status} ffmpeg={ffmpeg} ffmpeg_version={version!r} rubberband={rubberband} "
+            f"outputs={outputs} "
             f"router={getattr(parts.router, 'kind', 'pipewire')} hotkeys={backend}")
     print(line, flush=True)
     path = os.environ.get("SOUNDBOARD_SMOKE_TEST_OUT", "")

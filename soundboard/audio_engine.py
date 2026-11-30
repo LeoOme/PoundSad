@@ -86,7 +86,7 @@ from __future__ import annotations
 
 import os
 
-from .platform_support import IS_LINUX, ffmpeg_exe  # noqa: E402  (no Qt import)
+from .platform_support import IS_LINUX, ffmpeg_exe, no_window_kwargs  # noqa: E402  (no Qt import)
 
 if IS_LINUX:   # Windows/macOS: Qt's native backend (WASAPI / CoreAudio) is the right one
     os.environ.setdefault("QT_AUDIO_BACKEND", "pulseaudio")
@@ -248,15 +248,17 @@ _FILTERS_LOCK = threading.Lock()
 
 
 def _ffmpeg_filters() -> set[str]:
-    """Names of the filters of the ffmpeg in PATH (asked once per process; empty on failure).
+    """Names of the filters of the app's ffmpeg (``ffmpeg_exe()``: the bundled copy in the
+    Windows/macOS installers, else PATH), asked once per process; empty on failure.
     The engine warms this up in a background thread, so the GUI thread rarely waits for it."""
     global _FILTERS
     with _FILTERS_LOCK:
         if _FILTERS is not None:
             return _FILTERS
         try:
-            out = subprocess.run(["ffmpeg", "-hide_banner", "-filters"], capture_output=True,
-                                 text=True, timeout=10, stdin=subprocess.DEVNULL).stdout
+            out = subprocess.run([ffmpeg_exe(), "-hide_banner", "-filters"], capture_output=True,
+                                 text=True, timeout=10, stdin=subprocess.DEVNULL,
+                                 **no_window_kwargs()).stdout
             _FILTERS = {parts[1] for parts in (ln.split() for ln in out.splitlines())
                         if len(parts) >= 3 and "->" in parts[2]}
         except (OSError, subprocess.SubprocessError):

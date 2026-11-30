@@ -10,7 +10,8 @@ system it runs on and where things live there:
   ``%APPDATA%`` on Windows, ``~/Library/Application Support`` on macOS). ``XDG_CONFIG_HOME``
   overrides it everywhere (tests);
 * ``runtime_dir()``: a private per-user folder for sockets and lock files, or None;
-* ``ffmpeg_exe()``: the ffmpeg program (bundled copy first, then PATH);
+* ``ffmpeg_exe()``: the ffmpeg program (bundled copy first, then PATH); ``no_window_kwargs()``
+  for ``subprocess`` calls of it;
 * ``app_command()``: argv that starts the app again (restart, autostart).
 
 Identifiers used by the installers (keep in sync with packaging/desktop/):
@@ -132,6 +133,15 @@ def ffmpeg_exe() -> str:
             if os.path.isfile(path):
                 return path
     return "ffmpeg"
+
+
+def no_window_kwargs() -> dict:
+    """``subprocess`` keyword arguments for a console helper (ffmpeg) started by the GUI: on
+    Windows a windowed app that runs a console program flashes a console window otherwise.
+    (QProcess already does this by itself.)"""
+    if IS_WINDOWS:
+        return {"creationflags": 0x08000000}   # CREATE_NO_WINDOW
+    return {}
 
 
 def app_command() -> list[str]:

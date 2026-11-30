@@ -5,6 +5,24 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- **Windows and macOS (experimental).** An installer for Windows 10/11 x64 (Inno Setup, per-user,
+  no admin rights) and disk images for macOS (Apple silicon and Intel). They bundle Python, Qt and
+  ffmpeg, and install no driver.
+  - Microphone: the sounds go into a virtual audio cable that the user installs (VB-CABLE,
+    Voicemeeter, BlackHole, Loopback; found automatically), and the real microphone can be mixed
+    into the cable (*Your voice*). Windows and macOS have no equivalent of PipeWire's links.
+  - Global shortcuts with the system API (`RegisterHotKey`, Carbon hot keys); a key held by
+    another app is reported, never taken.
+  - Start at login (`Run` registry value, LaunchAgent), `soundpad://` links, files dropped on the
+    Dock icon, the import socket for Nagare (a per-user named pipe on Windows).
+  - Pitch and speed use `asetrate`+`atempo` there: the bundled ffmpeg builds have no rubberband.
+- `--quit` asks a running PoundSad to quit normally (the Windows installer uses it).
+- CI: the test suite on Ubuntu, plus the real system backends on Windows and macOS
+  (`.github/workflows/tests.yml`); installers built and tested on every `v*` tag
+  (`.github/workflows/desktop.yml`); Dependabot for the workflows' actions.
+
 ## [0.3.0] — 2026-11-30
 
 ### Added

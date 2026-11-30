@@ -11,6 +11,7 @@ Run on the GitHub Actions Windows and macOS runners (.github/workflows/tests.yml
   registers, reports a key taken by another registration, releases on capture and shutdown;
 * audio devices: DeviceRouter enumerates the real outputs/inputs without failing;
 * start at login, only with CI=true (it writes the real Run key / LaunchAgent): on, off;
+* the editor's effects (pitch, speed, reverse, every effect) decoded by this system's ffmpeg;
 * the app's smoke-test mode from source.
 
 Exit 2 ("SKIP") on Linux. Private config and instance id: a PoundSad that is open is untouched.
@@ -215,6 +216,33 @@ if IN_CI:
         autostart.set_enabled(before)
 else:
     print("INFO autostart checks skipped (they write the real entry; set CI=true to run them)")
+
+# ---------------------------------------------------------------------- editor effects with this ffmpeg
+import math  # noqa: E402
+from array import array  # noqa: E402
+
+from soundboard import audio_engine as ae  # noqa: E402
+from soundboard.config import EDIT_DEFAULTS, EFFECTS  # noqa: E402
+
+tone = os.path.join(TMP, "tone.wav")
+with wave.open(tone, "wb") as w:
+    w.setnchannels(2)
+    w.setsampwidth(2)
+    w.setframerate(48000)
+    w.writeframes(array("h", [int(8000 * math.sin(2 * math.pi * 440 * i / 48000))
+                              for i in range(48000) for _ in (0, 1)]).tobytes())
+print("INFO rubberband available:", "rubberband" in ae._ffmpeg_filters())
+cases = [("pitch +12", {"pitch_semitones": 12.0}, 1.0), ("speed 2x", {"speed": 2.0}, 0.5),
+         ("reverse", {"reverse": True}, 1.0)]
+cases += [(f"effect {name}", {"effect": name, "effect_amount": 80}, None) for name in EFFECTS]
+for label, edits, want_secs in cases:
+    job = ae._EditedDecodeJob("n", tone, ae.normalize_edits({**EDIT_DEFAULTS, **edits}))
+    job.start()
+    wait_for(lambda: job.data is not None or job.error_message is not None, 60)
+    n = len(bytes(job.data.data())) // 4 if job.data is not None else 0
+    got = n / 48000
+    ok = job.data is not None and n > 0 and (want_secs is None or abs(got - want_secs) < 0.1)
+    check(f"editor {label}: decoded by this ffmpeg", ok, f"{got:.3f}s {job.error_message or ''}")
 
 # ---------------------------------------------------------------------- smoke-test mode from source
 if ps.ffmpeg_exe() != "ffmpeg" or os.environ.get(ps.FFMPEG_ENV):
