@@ -74,10 +74,15 @@ class Sound:
     fade_out_ms: int = 0
     gain_db: float = 0.0                # extra amplification, EDIT_GAIN_RANGE
     normalize: bool = False             # peak-normalize to NORMALIZE_PEAK_DB (before gain_db)
+    pitch_semitones: float = 0.0        # PITCH_RANGE, steps of 0.5; the length is kept
+    speed: float = 1.0                  # SPEED_RANGE; the pitch is kept
+    reverse: bool = False               # play the kept part backwards
+    effect: str = ""                    # "" or one of EFFECTS
+    effect_amount: int = 0              # 0..100 %; 0 = no effect
 
     def has_edits(self) -> bool:
-        return (self.trim_start_ms > 0 or self.trim_end_ms is not None or self.fade_in_ms > 0
-                or self.fade_out_ms > 0 or self.gain_db != 0.0 or self.normalize)
+        return any(v != EDIT_DEFAULTS[k] for k, v in effective_edits(
+            {k: getattr(self, k) for k in EDIT_FIELDS}).items())
 
 
 @dataclass
@@ -143,19 +148,66 @@ def _is_finite(value) -> bool:
         return False
 
 
-EDIT_FIELDS = ("trim_start_ms", "trim_end_ms", "fade_in_ms", "fade_out_ms", "gain_db", "normalize")
+EDIT_DEFAULTS = {"trim_start_ms": 0, "trim_end_ms": None, "fade_in_ms": 0, "fade_out_ms": 0,
+                 "gain_db": 0.0, "normalize": False, "pitch_semitones": 0.0, "speed": 1.0,
+                 "reverse": False, "effect": "", "effect_amount": 0}   # = no edit
+EDIT_FIELDS = tuple(EDIT_DEFAULTS)
+FX_FIELDS = ("pitch_semitones", "speed", "reverse", "effect", "effect_amount")   # "Effects" tab
+
+
+def effective_edits(edits: dict) -> dict:
+    """``edits`` with an inactive effect cleared: an effect needs both a name and an amount > 0
+    (the editor keeps the chosen effect at 0 %). Equal results <=> equal audio."""
+    if not edits.get("effect") or not edits.get("effect_amount"):
+        edits = {**edits, "effect": "", "effect_amount": 0}
+    return edits
 EDIT_GAIN_RANGE = (-20.0, 20.0)      # dB
+PITCH_RANGE = (-12.0, 12.0)          # semitones
+SPEED_RANGE = (0.5, 2.0)             # playback speed factor
+EFFECTS = ("echo", "telephone", "bass", "robot", "distortion")
+ECHO_DELAYS_MS = (110, 250, 420)     # the echo rings out for the longest one after the end
+
+
+def effect_label(name: str) -> str:
+    """Translated name of an effect ("" -> "None")."""
+    return {"": tr("None"), "echo": tr("Echo"), "telephone": tr("Telephone"), "bass": tr("Bass boost"),
+            "robot": tr("Robot"), "distortion": tr("Distortion")}.get(name, name)
+
+
+def result_length_ms(edits: dict, kept_ms: int) -> int:
+    """Length of the edited result for a kept part of ``kept_ms`` (speed, echo tail)."""
+    e = effective_edits(edits)
+    tail = max(ECHO_DELAYS_MS) if e["effect"] == "echo" else 0
+    return int(round(kept_ms / float(e["speed"]))) + tail
 NORMALIZE_PEAK_DB = -1.0             # dBFS target of "normalize"
 MAX_FADE_MS = 30_000
 
 
 def _edit_value(key: str, value, current):
-    """Validate one edit field; raises ValueError (translated message)."""
-    if key == "normalize":
+    """Validate one edit field; raises ValueError (translated message). Numbers out of range
+    are clamped (like the sliders); wrong types, NaN and infinities are refused."""
+    if key in ("normalize", "reverse"):
         if not isinstance(value, bool):
             raise ValueError(tr("Invalid value for {field}: {value} (expected a boolean)",
-                                 field="normalize", value=repr(value)))
+                                 field=key, value=repr(value)))
         return value
+    if key == "effect":
+        if value is None or value == "":
+            return ""
+        if not isinstance(value, str) or value not in EFFECTS:
+            raise ValueError(tr("Invalid value for {field}: {value}", field=key, value=repr(value)))
+        return value
+    if key in ("pitch_semitones", "speed", "effect_amount"):
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not _is_finite(value):
+            raise ValueError(tr("Invalid value for {field}: {value}", field=key, value=repr(value)))
+        v = float(value)
+        if key == "pitch_semitones":
+            lo, hi = PITCH_RANGE
+            return round(min(hi, max(lo, v)) * 2) / 2 + 0.0      # half-semitone steps, no -0.0
+        if key == "speed":
+            lo, hi = SPEED_RANGE
+            return round(min(hi, max(lo, v)), 2)
+        return int(round(min(100.0, max(0.0, v))))
     if key == "gain_db":
         if isinstance(value, bool) or not isinstance(value, (int, float)) or not _is_finite(value):
             raise ValueError(tr("Invalid gain: {value}", value=repr(value)))
@@ -176,9 +228,7 @@ def _edit_value(key: str, value, current):
 def _edits_from_json(entry: dict) -> dict:
     """Tolerant load of the edit fields: bad values fall back to 'no edit'."""
     out = {}
-    defaults = {"trim_start_ms": 0, "trim_end_ms": None, "fade_in_ms": 0, "fade_out_ms": 0,
-                "gain_db": 0.0, "normalize": False}
-    for key, default in defaults.items():
+    for key, default in EDIT_DEFAULTS.items():
         try:
             out[key] = _edit_value(key, entry.get(key, default), default)
         except (ValueError, OverflowError):

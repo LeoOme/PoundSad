@@ -1,6 +1,7 @@
 """Audio editor dialog (step 3): handles/spin boxes, fades, gain, normalize, save/cancel, preview,
 export and entry points. Fake engine + fake waveform loader: no audio, no PipeWire, no KDE.
 If soundboard/waveform.py exists, the real WaveformLoader is also tried on a generated file."""
+import dataclasses
 import os
 import sys
 import tempfile
@@ -221,13 +222,16 @@ writes.clear()
 
 # --- Ripristina originale ----------------------------------------------------------------------------
 lib.update_sound(sid, trim_start_ms=300, trim_end_ms=2500, fade_in_ms=100, fade_out_ms=200, gain_db=-4,
-                 normalize=True)
+                 normalize=True, pitch_semitones=3.0, speed=1.5, reverse=True, effect="echo", effect_amount=40)
 writes.clear()
 d = open_dialog()
-check("dialog loads the stored edits", d.edits() == {"trim_start_ms": 300, "trim_end_ms": 2500, "fade_in_ms": 100,
+from soundboard.config import EDIT_DEFAULTS  # noqa: E402
+check("dialog loads the stored edits", d.edits() == {**EDIT_DEFAULTS, "pitch_semitones": 3.0, "speed": 1.5,
+                                                     "reverse": True, "effect": "echo", "effect_amount": 40,
+                                                     "trim_start_ms": 300, "trim_end_ms": 2500, "fade_in_ms": 100,
                                                      "fade_out_ms": 200, "gain_db": -4.0, "normalize": True})
 QTest.mouseClick(d.reset_btn, Qt.LeftButton)
-check("Ripristina originale clears every field", d.edits() == {"trim_start_ms": 0, "trim_end_ms": None,
+check("Ripristina originale clears every field (pitch, speed, reverse and effect too)", d.edits() == {**EDIT_DEFAULTS, "trim_start_ms": 0, "trim_end_ms": None,
       "fade_in_ms": 0, "fade_out_ms": 0, "gain_db": 0.0, "normalize": False}, str(d.edits()))
 check("Ripristina updates the widgets", d.start_spin.value() == 0 and abs(d.end_spin.value() - 4) < 1e-9
       and d.gain_slider.value() == 0 and not d.normalize_check.isChecked() and d.fade_in_slider.value() == 0)
@@ -432,12 +436,222 @@ d = open_dialog()
 check("no video note for audio", not d._video_note.isVisibleTo(d))
 close_quietly(d)
 
+# --- Effects tab: pitch, speed, reverse, effect (docs/PLAN.md step 2, R7) -------------------------------
+from soundboard.config import EDIT_DEFAULTS as _ED  # noqa: E402
+from soundboard.ui.sound_views import _duration_key  # noqa: E402
+
+lib.update_sound(sid, **{**_ED, "trim_start_ms": 1000, "trim_end_ms": 3000})
+writes.clear()
+d = open_dialog()
+check("fx: the Base tab is shown first", d.current_tab() == "base" and d.tabs.value() == "base")
+check("fx: tabs are labelled Base / Effetti, no dot without effects",
+      d.tabs.button("base").text() == "Base" and d.tabs.button("fx").text() == "Effetti", d.tabs.button("fx").text())
+QTest.mouseClick(d.tabs.button("fx"), Qt.LeftButton)
+pump(0.02)
+check("fx: clicking Effetti shows the Effects page", d.current_tab() == "fx" and d.pitch_slider.isVisible()
+      and not d.start_spin.isVisible())
+check("fx: neutral controls", d.pitch_slider.value() == 0 and d.speed_slider.value() == 100
+      and d.effect_combo.currentData() == "" and not d.amount_slider.isEnabled() and not d.reverse_check.isChecked()
+      and not d.pitch_reset.isEnabled() and not d.speed_reset.isEnabled())
+
+d.pitch_slider.setValue(7)
+check("fx: pitch slider -> +3.5 semitones", d.edits()["pitch_semitones"] == 3.5
+      and d._pitch_label.text() == "+3,5 semitoni" and d.pitch_reset.isEnabled(), d._pitch_label.text())
+check("fx: the Effetti tab gets a dot while an effect is set", d.tabs.button("fx").text() == "Effetti •")
+QTest.mouseClick(d.pitch_reset, Qt.LeftButton)
+check("fx: pitch reset chip -> 0", d.edits()["pitch_semitones"] == 0.0 and d.pitch_slider.value() == 0
+      and d._pitch_label.text() == "0 semitoni" and d.tabs.button("fx").text() == "Effetti")
+d.pitch_slider.setValue(-24)
+check("fx: pitch -12 is the minimum", d.edits()["pitch_semitones"] == -12.0 and d._pitch_label.text() == "−12 semitoni",
+      d._pitch_label.text())
+d.pitch_slider.setValue(0)
+
+d.speed_slider.setValue(150)
+check("fx: speed slider -> 1.5x", d.edits()["speed"] == 1.5 and d._speed_label.text() == "1,5×", d._speed_label.text())
+check("fx: result length in the Speed card and next to the original length",
+      d._result_hint.text() == "Risultato: 1,333 s" and "Risultato 0:01.33" in d._orig_label.text(),
+      f"{d._result_hint.text()} | {d._orig_label.text()}")
+d.effect_combo.setCurrentIndex(d.effect_combo.findData("echo"))
+check("fx: picking an effect gives it 50 % (audible right away)",
+      d.edits()["effect"] == "echo" and d.edits()["effect_amount"] == 50 and d.amount_slider.isEnabled()
+      and d._amount_label.text() == "50 %")
+check("fx: the echo tail counts in the result length (1.333 s + 0.42 s)", "Risultato 0:01.75" in d._orig_label.text(),
+      d._orig_label.text())
+d.amount_slider.setValue(0)
+check("fx: intensity 0 keeps the chosen effect, which is then inactive",
+      d.edits()["effect"] == "echo" and d.edits()["effect_amount"] == 0 and "Risultato 0:01.33" in d._orig_label.text())
+d.amount_slider.setValue(80)
+d.effect_combo.setCurrentIndex(d.effect_combo.findData(""))
+check("fx: Nessuno disables the intensity", d.edits()["effect"] == "" and not d.amount_slider.isEnabled()
+      and d._amount_label.text() == "—")
+check("fx: every effect is in the menu, translated",
+      [d.effect_combo.itemText(i) for i in range(d.effect_combo.count())]
+      == ["Nessuno", "Eco", "Telefono", "Bassi potenziati", "Robot", "Distorsione"])
+d.effect_combo.setCurrentIndex(d.effect_combo.findData("robot"))
+check("fx: after Nessuno, a new effect starts again at 50 %", d.edits()["effect_amount"] == 50)
+d.amount_slider.setValue(80)
+d.effect_combo.setCurrentIndex(d.effect_combo.findData("telephone"))
+d.effect_combo.setCurrentIndex(d.effect_combo.findData("robot"))
+check("fx: switching from one effect to another keeps the intensity", d.edits()["effect_amount"] == 80)
+QTest.mouseClick(d.reverse_check, Qt.LeftButton, Qt.NoModifier, QPoint(9, d.reverse_check.height() // 2))
+check("fx: Inverti", d.edits()["reverse"] is True)
+
+# keyboard: a focused slider moves by its single step
+d.pitch_slider.setFocus()
+QTest.keyClick(d.pitch_slider, Qt.Key_Right)
+check("fx: keyboard Right on the pitch slider = +0.5 semitones", d.edits()["pitch_semitones"] == 0.5)
+QTest.keyClick(d.pitch_slider, Qt.Key_Left)
+
+# preview: original timeline <-> result (selection 1000-3000 ms, speed 1.5, reversed)
+eng.preview_calls.clear()
+QTest.keyClick(d, Qt.Key_Space)
+pump(0.02)
+check("fx: Space previews from the beginning of the result, with the effects",
+      eng.preview_calls == [(wav, d.edits(), 0)] and d.edits()["speed"] == 1.5 and d.edits()["reverse"],
+      str(eng.preview_calls))
+check("fx: reversed, the result starts at the selection end", d.wave.playhead() == 3000, str(d.wave.playhead()))
+eng.preview_position.emit(1000 + 500)    # engine: trim start + 500 ms into the result
+pump(0.02)
+check("fx: playhead maps result -> original (500 ms at 1.5x, backwards = 2250)", d.wave.playhead() == 2250,
+      str(d.wave.playhead()))
+d.speed_slider.setValue(200)
+wait_for(lambda: len(eng.preview_calls) > 1, 1.0)
+pump(0.2)
+check("fx: an edit while previewing restarts from the same original point (2250 -> 375 ms at 2x)",
+      len(eng.preview_calls) == 2 and eng.preview_calls[1][2] == 375 and eng.preview_calls[1][1]["speed"] == 2.0,
+      str(eng.preview_calls[1:]))
+y = d.wave.handle_pos("start").y() + 30
+QTest.mouseClick(d.wave, Qt.LeftButton, Qt.NoModifier, QPointF(x_of(d, 1600), y).toPoint())
+pump(0.02)
+off = eng.preview_calls[-1][2]
+check("fx: click on the waveform -> result offset ((3000-1600)/2 = 700)", abs(off - 700) <= 8, str(off))
+QTest.mouseClick(d.reverse_check, Qt.LeftButton, Qt.NoModifier, QPoint(9, d.reverse_check.height() // 2))       # forwards again
+wait_for(lambda: eng.preview_calls[-1][1]["reverse"] is False, 1.0)
+QTest.mouseClick(d.wave, Qt.LeftButton, Qt.NoModifier, QPointF(x_of(d, 1600), y).toPoint())
+pump(0.02)
+check("fx: forwards, the same click -> (1600-1000)/2 = 300", abs(eng.preview_calls[-1][2] - 300) <= 8,
+      str(eng.preview_calls[-1][2]))
+QTest.keyClick(d, Qt.Key_End)
+check("fx: End stops and goes to the end of the result", not d.is_previewing() and d.wave.playhead() == 3000,
+      str(d.wave.playhead()))
+QTest.mouseClick(d.reverse_check, Qt.LeftButton, Qt.NoModifier, QPoint(9, d.reverse_check.height() // 2))       # reversed
+QTest.keyClick(d, Qt.Key_End)
+check("fx: End when reversed = the selection start", d.wave.playhead() == 1000, str(d.wave.playhead()))
+QTest.keyClick(d, Qt.Key_Home)
+check("fx: Home when reversed = the selection end", d.wave.playhead() == 3000, str(d.wave.playhead()))
+
+# save / restore
+check("fx: unsaved effects make the dialog dirty", d.is_dirty())
+QTest.keyClick(d, Qt.Key_S, Qt.ControlModifier)
+pump(0.02)
+s = lib.get(sid)
+check("fx: Save writes pitch, speed, reverse and effect",
+      (s.pitch_semitones, s.speed, s.reverse, s.effect, s.effect_amount) == (0.0, 2.0, True, "robot", 80)
+      and not d.isVisible(), str(s))
+d = open_dialog()
+check("fx: reopened with the saved values (and the dot)", d.speed_slider.value() == 200 and d.reverse_check.isChecked()
+      and d.effect_combo.currentData() == "robot" and d.amount_slider.value() == 80
+      and d.tabs.button("fx").text() == "Effetti •" and not d.is_dirty())
+check("fx: the Restore button's tooltip mentions the effects", "effetti" in d.reset_btn.toolTip())
+QTest.mouseClick(d.reset_btn, Qt.LeftButton)
+check("fx: Ripristina originale also clears the effects (widgets too)",
+      all(d.edits()[k] == _ED[k] for k in ("pitch_semitones", "speed", "reverse", "effect", "effect_amount"))
+      and d.speed_slider.value() == 100 and not d.reverse_check.isChecked() and d.effect_combo.currentData() == ""
+      and d.tabs.button("fx").text() == "Effetti")
+close_quietly(d)
+
+# review fixes: mapping of a playing preview, edits while loading, keyboard, "Nessuno", tail
+lib.update_sound(sid, **{**_ED, "trim_start_ms": 1000, "trim_end_ms": 3000})
+d = open_dialog()
+eng.preview_calls.clear()
+d.show_tab("fx")
+QTest.keyClick(d, Qt.Key_Space)
+eng.preview_position.emit(1000 + 533)                  # forwards, 1x: original 1533
+pump(0.02)
+QTest.mouseClick(d.reverse_check, Qt.LeftButton, Qt.NoModifier, QPoint(9, d.reverse_check.height() // 2))
+eng.preview_position.emit(1000 + 600)                  # the OLD (forwards) preview is still playing
+pump(0.02)
+check("fx: positions of the playing preview use its own mapping until it restarts",
+      d.wave.playhead() == 1600, str(d.wave.playhead()))
+wait_for(lambda: len(eng.preview_calls) > 1, 1.0)
+pump(0.2)
+check("fx: the restart continues from that point, in the new (reversed) result (3000-1600 = 1400)",
+      eng.preview_calls[-1][2] == 1400 and eng.preview_calls[-1][1]["reverse"], str(eng.preview_calls[-1]))
+eng.preview_position.emit(1000 + 2000 + 300)           # reversed, in the echo-less end: clamped to the start
+pump(0.02)
+d.speed_slider.setValue(150)
+wait_for(lambda: eng.preview_calls[-1][1]["speed"] == 1.5, 1.0)
+check("fx: a restart from the very end of the result starts it over (offset 0)",
+      eng.preview_calls[-1][2] == 0, str(eng.preview_calls[-1]))
+QTest.keyClick(d, Qt.Key_Space)
+close_quietly(d)
+
+manual3 = FakeWaveformLoader()
+manual3.result = None
+d = open_dialog(loader=manual3)
+d.speed_slider.setValue(150)
+manual3.finish(fake_peaks(2000), DUR)
+pump(0.05)
+check("fx: an effect set while the waveform loads stays an unsaved change", d.is_dirty() and d.edits()["speed"] == 1.5)
+close_quietly(d)
+
+d = open_dialog()
+d.show_tab("base")
+d.tabs.button("fx").setFocus()
+QTest.keyClick(d, Qt.Key_Space)
+pump(0.02)
+check("fx: Space on the focused Effetti tab switches tab (no preview)",
+      d.current_tab() == "fx" and not d.is_previewing())
+d.reverse_check.setFocus()
+QTest.keyClick(d, Qt.Key_Space)
+check("fx: Space on the focused Inverti box toggles it", d.edits()["reverse"] is True and not d.is_previewing())
+d.reverse_check.setChecked(False)
+d._play.setFocus()
+QTest.keyClick(d, Qt.Key_Space)
+check("fx: Space with the play button focused still previews", d.is_previewing())
+QTest.keyClick(d, Qt.Key_Space)
+d.show_tab("base")
+QTest.mouseClick(d.normalize_check, Qt.LeftButton, Qt.NoModifier, QPoint(9, d.normalize_check.height() // 2))
+QTest.keyClick(d, Qt.Key_Space)
+check("mouse click on Normalizza, then Space: the preview starts, the box stays checked",
+      d.is_previewing() and d.normalize_check.isChecked())
+QTest.keyClick(d, Qt.Key_Space)
+d.show_tab("fx")
+QTest.mouseClick(d.reverse_check, Qt.LeftButton, Qt.NoModifier, QPoint(9, d.reverse_check.height() // 2))
+QTest.keyClick(d, Qt.Key_Space)
+check("mouse click on Inverti, then Space: the preview starts, Inverti stays on",
+      d.is_previewing() and d.edits()["reverse"] is True)
+QTest.keyClick(d, Qt.Key_Space)
+d.normalize_check.setChecked(False)
+d.reverse_check.setChecked(False)
+d.effect_combo.setCurrentIndex(d.effect_combo.findData("echo"))
+d.effect_combo.setCurrentIndex(d.effect_combo.findData(""))
+check("fx: Echo then Nessuno leaves nothing behind (amount 0, not dirty)",
+      d.edits()["effect_amount"] == 0 and not d.is_dirty(), str(d.edits()))
+close_quietly(d)
+
+# list duration and detail badge (R8)
+base = lib.get(sid)
+check("fx: list duration key follows speed and the echo tail, not pitch",
+      _duration_key(base) != _duration_key(dataclasses.replace(base, speed=1.5))
+      and _duration_key(base) != _duration_key(dataclasses.replace(base, effect="echo", effect_amount=10))
+      and _duration_key(base) == _duration_key(dataclasses.replace(base, pitch_semitones=5.0))
+      and _duration_key(base) == _duration_key(dataclasses.replace(base, effect="robot", effect_amount=50)))
+
 # --- entry points: detail panel button and context menu -----------------------------------------------
 w = MainWindow(lib, eng, FakeRouter(), hotkeys=FakeHotkeys())
 w.resize(1400, 850)
 w.show()
 pump(0.2)
 opened = []
+lib.update_sound(sid, pitch_semitones=3.0, speed=1.5, reverse=True, effect="echo", effect_amount=40)
+w.select_sound(sid)
+pump(0.05)
+tip = w.detail._edited_badge.toolTip()
+check("detail badge lists pitch, speed, reverse and effect",
+      w.detail._edited_badge.isVisibleTo(w) and "Tono: +3 semitoni" in tip and "Velocità: 1,5×" in tip
+      and "Al contrario" in tip and "Effetto: Eco 40 %" in tip, tip)
+lib.update_sound(sid, **{k: _ED[k] for k in ("pitch_semitones", "speed", "reverse", "effect", "effect_amount")})
 
 
 def close_editor_soon():

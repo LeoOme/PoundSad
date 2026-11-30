@@ -1,0 +1,142 @@
+# Plan — Sound editor effects (Level L2)
+
+## Goal
+
+Make the non-destructive sound editor do more than trim/fades/gain/normalize:
+- pitch;
+- speed;
+- reverse;
+- one effect at a time with an intensity slider.
+
+Everything stays non-destructive. The original file is never touched; the edits are applied when
+the sound is decoded, previewed and exported (`audio_engine.py`, ffmpeg chain).
+
+Out of scope:
+- equalizer (declined);
+- several effects at once;
+- automation over time;
+- effects on the live mic;
+- presets saved by the user.
+
+"Works" means:
+- the user hears the edited sound in the preview, in playback (headphones and mic) and in the
+  exported file;
+- it survives a restart;
+- the editor stays as responsive as today.
+
+## Decisions
+
+- **D1 — Pitch and speed.** Use ffmpeg `rubberband` (pitch and tempo independent, good quality).
+  It is present in the ffmpeg of all four packaged distributions (Ubuntu 24.04, Debian 13,
+  Fedora 43, Arch), checked 2026-11-30.
+  - Fallback when a build lacks it: `asetrate`+`aresample`+`atempo`, which is lower quality but
+    core.
+  - Detected once per process with `ffmpeg -filters`.
+- **D2 — Effects.** One effect slot with an intensity of 0–100 %. It is applied as a wet/dry mix
+  (`asplit` … `amix`) inside the existing `-af` chain; branches inside `-af` were checked to work.
+  Effects:
+  - echo/reverb (`aecho`);
+  - telephone/radio (`highpass`+`lowpass`+light `acrusher`);
+  - bass boost (`bass`);
+  - robot (`afftfilt`, phase zeroed);
+  - distortion (`acrusher`).
+- **D3 — Chain order.** trim (on the original timeline) → reverse → pitch/speed → resample/format
+  → effect → volume (normalize·gain) → limiter → fades. Fades are measured on the result.
+- **D4 — Timeline.** The waveform and trim handles stay on the original file. The result length is
+  trimmed / speed. A click on the waveform maps the original position to the result: through
+  speed, and mirrored when reversed. The result length is shown next to the original length.
+- **D5 — Data model.** New edit fields on `Sound`:
+  - `pitch_semitones` (float, −12…+12, step 0.5);
+  - `speed` (0.5…2.0);
+  - `reverse` (bool);
+  - `effect` (`""` | `echo` | `telephone` | `bass` | `robot` | `distortion`);
+  - `effect_amount` (0–100).
+
+  The defaults mean "no edit". An effect counts only with both a name and an amount > 0
+  (`effective_edits`): the editor may keep the chosen effect at 0 %. Older versions keep the
+  unknown keys (forward compatibility is already in `config.py`). Unknown values of known keys
+  (an effect a newer version adds, an out-of-range pitch) are reset or clamped on load: accepted.
+- **D6 — UI.** Two tabs under the waveform:
+  - **Base:** Trim, Fades and Volume, unchanged.
+  - **Effects:** Pitch (with Reverse), Speed, and Effect (combo + intensity).
+
+  Each control has its own reset to the neutral value.
+
+## Requirements
+
+- **R1** — Pitch ±12 semitones keeps the length. Check: a 440 Hz tone at +12 has its peak at
+  880 Hz, with the same duration ±2 %. The fallback (only when ffmpeg lacks rubberband) gets
+  ±80 ms, because each `atempo` stage drops its lookahead at the end.
+- **R2** — Speed 0.5×–2× keeps the pitch. Check: duration = trimmed / speed ±2 %, and the 440 Hz
+  peak is unchanged.
+- **R3** — Reverse plays the sound backwards. Check: an asymmetric test signal (a rising sweep)
+  comes out falling.
+- **R4** — Each effect at 0 % equals no effect, and at 100 % audibly changes the sound. Check: RMS
+  difference is 0 at 0 %, and larger than a threshold at 100 %, for every effect. Nothing clips
+  (limiter). The echo rings out for 0.42 s after the end, and the engine knows it in advance.
+- **R5** — The edits are stored, validated (out-of-range, NaN and wrong types are clamped or
+  defaulted) and survive restarts. A config written by 0.2.x loads unchanged.
+- **R6** — Preview, playback (headphones + mic) and export use the same chain. Check: an engine
+  test compares preview PCM with decode PCM, and export with decode.
+- **R7** — Editor UI: Effects tab, controls, resets, result length, click-to-listen mapping,
+  unsaved-changes prompt, keyboard use. Check: offscreen UI tests.
+- **R8** — The list view duration and the "edited" marker reflect speed, reverse and effects.
+- **R9** — No regression. Check: `tests/run_all.sh` all green (with PoundSad closed), the package
+  smoke test on the container matrix, and Nagare CI green.
+
+## Steps
+
+### Step 1 · Engine and data model — status: done (confirmed by the user 2026-11-30)
+
+- **Covers:** R1–R6. **Depends on:** —. **Risk:** sensitive (the audio path of every sound).
+- **Work:**
+  - `config.py` fields and validation;
+  - `audio_engine.py` chain (D1–D3), with expected-length handling for the two-pass decode and
+    fades on the result;
+  - rubberband detection with fallback;
+  - tests in `tests/test_engine_fx.py` (new) and `tests/test_config_edits.py`, measured on real
+    decoded PCM. Preview, playback and export share `_EditedDecodeJob`.
+- **Also:** a project `CLAUDE.md` (level L2, verify command, test rules).
+- **Done when:**
+  - [x] R1–R6 checks green (`test_engine_fx.py` 57/57, `test_config_edits.py` 72/72);
+  - [x] `tests/run_all.sh` green (full, with PoundSad closed; Nagare integration 18/18);
+  - [x] clean-context review approved (minor notes fixed or documented);
+  - [x] the user has listened to a few edited sounds (13 exported variants: "they sound good").
+
+### Step 2 · Editor UI — status: done (confirmed by the user 2026-11-30)
+
+- **Covers:** R7, R8. **Depends on:** Step 1. **Risk:** normal.
+- **Work:**
+  - tabs in `ui/editor.py`;
+  - Effects controls with resets and the result length;
+  - the preview position mapping (D4). The engine reports the preview position as
+    trim start + offset in the result, which matches neither timeline once speed or reverse is
+    set: map it in the editor (or report result-relative positions);
+  - the duration and edited marker in `sound_views.py`;
+  - Italian catalog;
+  - offscreen tests in `tests/test_editor_ui.py`;
+  - updated screenshot.
+- **Done when:**
+  - [x] UI tests green (`test_editor_ui.py` 147/147, full `run_all.sh` green incl. Nagare 18/18);
+  - [x] review approved (round 1: 3 important issues fixed with regression tests, round 2: 1 more fixed);
+  - [x] the user has tried it on the real desktop ("funziona tutto").
+
+### Step 3 · Docs, packaging, release prep — status: done (confirmed by the user 2026-11-30); release pending an explicit "pubblica"
+
+- **Covers:** R9. **Depends on:** Step 2.
+- **Work:**
+  - look at `test_hotkeys_watchdog.py` "actions changed: old watchdog killed, new one spawned":
+    failed once in ~8 runs on 2026-11-30 (timing; the hotkeys code was not touched). Not
+    reproduced in 20 standalone runs: the check now reports which condition failed;
+  - README (EN/IT) and ARCHITECTURE;
+  - the package smoke test checks the ffmpeg filters;
+  - full suite plus the container matrix;
+  - a CHANGELOG entry.
+- **Release:** only on the user's explicit "pubblica".
+- **Done when:**
+  - [x] all checks green (run_all.sh full incl. Nagare 18/18; packages: 6/6 container systems,
+        with the new ffmpeg-filter and effects checks);
+  - [x] review approved (minor doc/changelog notes fixed);
+  - [x] the user has confirmed.
+- **Release (on "pubblica"):** bump to 0.3.0, date the CHANGELOG section, rebuild and retest the
+  packages, commit, tag v0.3.0, GitHub release with the 4 packages + SHA256SUMS.

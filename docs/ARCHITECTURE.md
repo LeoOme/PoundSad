@@ -301,18 +301,37 @@ Edits are **non-destructive**: they are fields of `Sound`, and the file on disk 
 | `trim_start_ms`, `trim_end_ms` | kept part, in the original file's timeline (`None` end = file end) |
 | `fade_in_ms`, `fade_out_ms` | linear fades, each clamped to half the trimmed length |
 | `gain_db` | extra gain, clamped to ±20 dB |
-| `normalize` | peak of the trimmed part to −1 dBFS, applied before `gain_db` |
+| `normalize` | peak of the result to −1 dBFS, applied before `gain_db` |
+| `pitch_semitones` | −12…+12 in half semitones; the length stays |
+| `speed` | 0.5…2.0; the pitch stays; the result lasts trimmed / speed |
+| `reverse` | the kept part plays backwards |
+| `effect`, `effect_amount` | one of `EFFECTS` (echo, telephone, bass, robot, distortion) and 0…100 % |
 
-Processing order: **trim → normalize → gain → fades**. `Sound.has_edits()` tells whether any
-field differs from the defaults.
+`config.EDIT_DEFAULTS` holds the neutral values. An effect counts only with both a name and an
+amount > 0 (`effective_edits`); the editor may keep the chosen effect at 0 %. `Sound.has_edits()`
+tells whether any effective field differs from the defaults. Values out of range are clamped,
+wrong types refused (`_edit_value`).
+
+Processing order: **trim → reverse → pitch/speed → effect → normalize → gain → fades**.
 
 - **Decoding** (`_EditedDecodeJob`) uses ffmpeg with the chain
-  `[-ss coarse] atrim,asetpts → aresample=48000,aformat=s16:stereo → volume → [alimiter] → afade in → afade out`.
+  `[-ss coarse] atrim,asetpts → [areverse] → [aresample=48000 → pitch/speed] → aresample=48000 → [aformat=flt → effect → alimiter] → aformat=s16:stereo → volume → [alimiter] → afade in → afade out`.
   `atrim` is sample-exact (a plain input `-ss` was off by about 5 ms on AAC). A coarse input seek
   lands a little earlier for late trim starts.
+- **Pitch and speed** use ffmpeg's `rubberband` filter (in the ffmpeg of Ubuntu, Debian, Fedora
+  and Arch); without it `asetrate`+`aresample`+`atempo` (lower quality, the length may be up to
+  ~70 ms short). The filter list is read once per process, in a background thread started by the
+  engine.
+- **Effects** scale with their amount: echo its decays, bass boost its gain, distortion through
+  `acrusher`'s own mix; telephone and robot are mixed wet/dry inside the same `-af` graph
+  (`asplit … amix`). The result is limited at −0.5 dBFS. The echo rings out for 0.42 s after the end
+  (`ECHO_DELAYS_MS`): the result is that much longer.
 - **One pass when possible.** ffmpeg needs about 150 ms just to start. Without normalize, and with
-  a known trimmed length, one process does everything. Otherwise a first pass computes the exact
-  peak (`astats`) and length, and a second pass applies volume and fades.
+  a length known in advance (rubberband almost always gives exactly round(trimmed / speed), plus
+  an echo tail; when it does not, e.g. +12 semitones at 0.5×, a few ms short, the job notices and
+  redoes it in two passes), one process does everything. Otherwise a first pass computes the exact peak (`astats`) and
+  length, and a second pass applies volume and fades. With speed, pitch or an echo, decoding does
+  not learn the file's length from the output.
 - **Clipping.** Boosts get an `alimiter` with its ceiling at −0.5 dBFS. It is bit-transparent below
   the ceiling, so it only touches peaks that would clip.
 - The cached PCM, `duration_ms()` (the edited length), the monitor and the mic all reflect the
@@ -321,8 +340,9 @@ field differs from the defaults.
   to mono 8 kHz and reduces it to 2000 (min, max) buckets while ffmpeg runs, in bounded slices per
   event-loop turn. It emits `ready(peaks, duration_ms)` or `failed(message)`.
 - **Preview:** `engine.preview(path, edits, start_ms)` decodes with unsaved edits and plays on the
-  *monitor device only*, never the mic, even when monitoring is disabled. `start_ms` is in the
-  edited timeline, while `preview_position(ms)` reports in the original one (about 30 Hz). Rapid
+  *monitor device only*, never the mic, even when monitoring is disabled. `start_ms` is an offset
+  into the edited result, and `preview_position(ms)` reports trim start + offset into the result
+  being played (about 30 Hz). Rapid
   calls are throttled (the latest call wins), and decoded PCM is reused when only the start
   position changes.
 - **Export:** `engine.export_edited(path, edits, dest)` encodes the same edited PCM with ffmpeg.
@@ -330,6 +350,10 @@ field differs from the defaults.
   `<dest>.part` and renamed when complete. The result is reported by `export_finished(dest, error)`.
 - **UI:** `AudioEditorDialog(library, engine, sound_id)` (`ui/editor.py`). Nothing is written to
   the library until *Save*. Its entry points are the detail panel and the sound's context menu.
+  Two tabs: *Base* (trim, fades, volume) and *Effects* (pitch, reverse, speed, effect). The
+  waveform, handles and playhead stay on the original file's timeline. `_result_offset()` and
+  `_orig_ms()` convert to and from the result (speed scales, reverse mirrors). A playing preview
+  keeps the mapping it started with (`_pv_map`) until its debounced restart.
 
 ## Web import (`web_import.py`)
 

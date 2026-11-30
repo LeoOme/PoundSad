@@ -4,7 +4,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-from PySide6.QtCore import QObject, QRectF, QSize, Qt, QTimer, QUrl, Signal
+from PySide6.QtCore import QLocale, QObject, QRectF, QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QColor, QDesktopServices, QFont, QPainter
 from PySide6.QtMultimedia import QMediaDevices
 from PySide6.QtWidgets import (
@@ -26,7 +26,7 @@ from PySide6.QtWidgets import (
 )
 
 from .. import APP_NAME, i18n
-from ..config import SUPPORTED_IMAGE_EXTS, default_download_dir, effective_download_dir
+from ..config import SUPPORTED_IMAGE_EXTS, default_download_dir, effect_label, effective_download_dir
 from ..i18n import tr
 from . import theme
 from .dialogs import choose_image, confirm_delete
@@ -703,6 +703,19 @@ class DetailPanel(QFrame):
                     tip.append(tr("Gain: {gain} dB", gain=f"{s.gain_db:+.1f}"))
                 if s.normalize:
                     tip.append(tr("Normalized"))
+                if s.pitch_semitones:
+                    st = s.pitch_semitones
+                    num = QLocale().toString(abs(st), "f", 0 if st == int(st) else 1)
+                    tip.append(tr("Pitch: {value} semitones", value=("+" if st > 0 else "−") + num))
+                if s.speed != 1.0:
+                    num = QLocale().toString(float(s.speed), "f", 2)
+                    point = QLocale().decimalPoint()
+                    tip.append(tr("Speed: {value}×", value=num.rstrip("0").rstrip(point) if point in num else num))
+                if s.reverse:
+                    tip.append(tr("Reversed"))
+                if s.effect and s.effect_amount:
+                    tip.append(tr("Effect: {name} {amount} %", name=effect_label(s.effect),
+                                  amount=s.effect_amount))
                 tip.append(tr("The original file is not modified."))
                 self._edited_badge.setToolTip("\n".join(tip))
             v = round(s.volume * 100)

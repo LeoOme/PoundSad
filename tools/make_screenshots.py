@@ -5,7 +5,7 @@
 
 Uses the fakes from tests/fakes.py (engine, router, hotkeys, editor engine, waveform loader),
 a throwaway config directory and a demo library, then saves main-grid.png, main-list.png,
-editor.png and settings.png at 1400x850. Safe to run while PoundSad itself is running: nothing
+editor.png, editor-effects.png and settings.png at 1400x850. Safe to run while PoundSad itself is running: nothing
 here talks to PipeWire, PulseAudio, KDE or the running instance, and the user's config is never
 read or written.
 """
@@ -253,6 +253,10 @@ def main() -> int:
     d.show()
     wait_for(lambda: d.wave.state() == "ready", 3)
     save(d, out_dir, "editor.png")
+    d._apply(fx={"pitch_semitones": 3.0, "speed": 1.25, "effect": "echo", "effect_amount": 40})
+    d.show_tab("fx")
+    pump(0.1)
+    save(d, out_dir, "editor-effects.png")
     d.confirm_discard = lambda: True
     d.reject()
 

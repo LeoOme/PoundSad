@@ -179,8 +179,18 @@ check("same actions: same watchdog", ctrl._inactive_wd_pid == pid1)
 ctrl._applied["stop_all"] = ("Alt+F9", "S", True)
 ctrl._update_inactive_watchdog()
 pid2 = ctrl._inactive_wd_pid
-check("actions changed: old watchdog killed, new one spawned",
-      pid2 > 0 and pid2 != pid1 and gone(pid1) and alive(pid2))
+def _state(pid: int) -> str:
+    try:
+        with open(f"/proc/{pid}/stat") as f:
+            return f.read().rsplit(")", 1)[1].split()[0]
+    except OSError:
+        return "-"
+
+
+_old_gone = gone(pid1)
+_ok = pid2 > 0 and pid2 != pid1 and _old_gone and alive(pid2)
+check("actions changed: old watchdog killed, new one spawned", _ok,
+      "" if _ok else f"pid1={pid1} gone={_old_gone} state1={_state(pid1)} pid2={pid2} state2={_state(pid2)}")
 wait_for(lambda: len(tails_for(os.getpid())) == 1, 3)
 check("exactly one watchdog per process", len(tails_for(os.getpid())) == 1, str(tails_for(os.getpid())))
 ctrl._applied = {"play/c": ("Alt+F3", "C", False)}

@@ -137,6 +137,35 @@ while not done[0] and time.monotonic() < end:
     time.sleep(0.01)
 check("bundled FFmpeg backend decodes an mp3", frames[0] > 20000, f"frames={frames[0]} {dec.errorString()}")
 
+# ------------------------------------------------------------------ editor effects with this distro's ffmpeg
+from soundboard import audio_engine as ae  # noqa: E402
+from soundboard.config import EDIT_DEFAULTS  # noqa: E402
+
+need = {"rubberband", "areverse", "aecho", "afftfilt", "acrusher", "bass", "highpass", "lowpass",
+        "asplit", "amix", "alimiter", "afade", "atrim", "astats", "atempo", "asetrate"}
+missing = sorted(need - ae._ffmpeg_filters())
+check("ffmpeg has every filter the editor uses (rubberband included)", not missing, str(missing))
+fx_job = ae._EditedDecodeJob("fx", tone, ae.normalize_edits({
+    **EDIT_DEFAULTS, "pitch_semitones": 12.0, "speed": 0.5, "reverse": True, "effect": "echo",
+    "effect_amount": 50, "fade_out_ms": 100, "normalize": True}))
+fx_job.start()
+end = time.monotonic() + 30
+while fx_job.data is None and fx_job.error_message is None and time.monotonic() < end:
+    qapp.processEvents()
+    time.sleep(0.01)
+fx_secs = fx_job.data.size() / 4 / 48000 if fx_job.data is not None else 0.0
+check("pitch +12, 0.5x, reverse, echo, fade, normalize: decodes (0.5 s -> 1.42 s)",
+      fx_job.error_message is None and abs(fx_secs - 1.42) < 0.08, f"{fx_job.error_message} {fx_secs:.3f}s")
+for name in ("telephone", "bass", "robot", "distortion"):
+    j = ae._EditedDecodeJob(name, tone, ae.normalize_edits({**EDIT_DEFAULTS, "effect": name, "effect_amount": 80}))
+    j.start()
+    end = time.monotonic() + 30
+    while j.data is None and j.error_message is None and time.monotonic() < end:
+        qapp.processEvents()
+        time.sleep(0.01)
+    check(f"effect {name} decodes", j.error_message is None and j.data is not None and j.data.size() > 0,
+          str(j.error_message))
+
 # ------------------------------------------------------------------ the app, in process
 parts = sbapp.build(os.path.join(TMP, "cfg-inproc"), start_router=False)
 check("app builds its main window offscreen", parts.window is not None)

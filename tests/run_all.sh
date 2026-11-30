@@ -6,7 +6,7 @@ cd "$(dirname "${BASH_SOURCE[0]}")"
 rc=0
 skipped=0
 for t in check_hotkey_format test_config_hotkeys test_hotkeys_watchdog test_config_edits test_ui_clicks test_editor_ui test_language_card test_i18n \
-         test_tray_autostart test_packaging_mode test_import_server test_router_logic test_waveform test_engine_edits test_router_instances test_video \
+         test_tray_autostart test_packaging_mode test_import_server test_router_logic test_waveform test_engine_edits test_engine_fx test_router_instances test_video \
          test_audio_integration test_hotkeys_e2e test_nagare_integration; do
     out=$(timeout 300 python3 "$t.py" 2>&1)
     code=$?

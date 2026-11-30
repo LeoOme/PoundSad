@@ -1,8 +1,11 @@
-"""In-app audio editor: non-destructive trim, fades, gain and normalize, with a live preview.
+"""In-app audio editor: non-destructive trim, fades, gain and normalize ("Base" tab) and pitch,
+speed, reverse and one effect ("Effects" tab), with a live preview.
 
 Nothing is written to the library until "Save"; the audio file on disk is never modified.
-Times are always in the ORIGINAL file's timeline, except `engine.preview(start_ms)`, which takes
-a position in the EDITED timeline (see docs/ARCHITECTURE.md).
+Times are always in the ORIGINAL file's timeline, except `engine.preview(start_ms)`, which takes a
+position in the EDITED result, and `preview_position`, which reports trim start + a position in
+the result. `_result_offset()` / `_orig_ms()` convert between the two (speed, reverse; see
+docs/ARCHITECTURE.md).
 """
 from __future__ import annotations
 
@@ -15,6 +18,7 @@ from PySide6.QtGui import QColor, QFont, QFontMetrics, QKeySequence, QPainter, Q
 from PySide6.QtWidgets import (
     QAbstractButton,
     QCheckBox,
+    QComboBox,
     QDialog,
     QDoubleSpinBox,
     QFileDialog,
@@ -29,14 +33,24 @@ from PySide6.QtWidgets import (
     QSlider,
     QStyle,
     QStyleOptionSlider,
+    QStackedWidget,
     QToolButton,
     QVBoxLayout,
     QWidget,
 )
 
 from ..config import (
+    EDIT_DEFAULTS,
     EDIT_FIELDS,
+    EFFECTS,
+    FX_FIELDS,
     EDIT_GAIN_RANGE,
+    PITCH_RANGE,
+    SPEED_RANGE,
+    _edit_value,
+    effect_label,
+    effective_edits,
+    result_length_ms,
     MAX_FADE_MS,
     NORMALIZE_PEAK_DB,
     SUPPORTED_AUDIO_EXTS,
@@ -45,10 +59,12 @@ from ..config import (
 from ..i18n import tr
 from . import theme
 from .icons import draw_symbol, render_sound_icon, symbol_icon, symbol_pixmap
+from .widgets import Segmented
 
 MIN_SELECTION_MS = 50          # same rule as Library.update_sound
 ZOOM_LEVELS = (1, 2, 4, 8, 16, 32)
 PREVIEW_RESTART_MS = 150       # debounce: an edit while previewing restarts the preview
+DEFAULT_EFFECT_AMOUNT = 50     # intensity given to an effect picked while the intensity is 0
 EXPORT_FORMATS = (             # (extension, filter label)
     ("mp3", "MP3"),
     ("ogg", "Ogg Vorbis"),
@@ -670,7 +686,7 @@ class _PlayButton(QAbstractButton):
     def set_playing(self, on: bool) -> None:
         self._playing = bool(on)
         self.setToolTip(tr("Stop the preview (Space)") if on else
-                        tr("Listen to the result from the start of the selection (Space)"))
+                        tr("Listen to the result from its beginning (Space)"))
         self.update()
 
     def is_playing(self) -> bool:
@@ -818,10 +834,12 @@ class AudioEditorDialog(QDialog):
         self._gain_db = float(s.gain_db)
         self._normalize = bool(s.normalize)
         self._stored = {f: getattr(s, f) for f in EDIT_FIELDS}
+        self._fx = {f: self._stored[f] for f in FX_FIELDS}   # pitch/speed/reverse/effect values
         self._initial = dict(self._stored)
         self._previewing = False
         self._in_engine_call = False
         self._last_pos: int | None = None
+        self._pv_map: tuple | None = None    # timeline mapping of the playing preview (_mapping())
         self._exporting: str | None = None
         self._exported: str | None = None
         self._cleaned = False
@@ -844,7 +862,8 @@ class AudioEditorDialog(QDialog):
         root.addLayout(self._build_header(s))
         root.addWidget(self._build_wave_area(), 1)
         root.addLayout(self._build_transport())
-        root.addLayout(self._build_controls())
+        root.addLayout(self._build_pages())
+        root.addWidget(self._pages)
         root.addLayout(self._build_buttons())
 
         self._restart_timer = QTimer(self)
@@ -853,7 +872,7 @@ class AudioEditorDialog(QDialog):
         self._restart_timer.timeout.connect(self._restart_preview)
 
         # keyboard
-        for seq, fn in ((QKeySequence(Qt.Key_Space), self.toggle_preview),
+        for seq, fn in ((QKeySequence(Qt.Key_Space), self._on_space),
                         (QKeySequence(Qt.Key_Home), lambda: self.jump("start")),
                         (QKeySequence(Qt.Key_End), lambda: self.jump("end")),
                         (QKeySequence("Ctrl+S"), self.save)):
@@ -874,6 +893,12 @@ class AudioEditorDialog(QDialog):
                     self._engine_conns.append((sig, slot))
                 except (RuntimeError, TypeError, AttributeError):
                     pass
+
+        # A mouse click must not give these the keyboard focus, or the next Space would act on
+        # them instead of playing the preview; reached with Tab, Space still activates them.
+        for w in (self.normalize_check, self.reverse_check, self.effect_combo, self.reset_btn,
+                  self.export_btn, self.add_btn, self.cancel_btn, self.save_btn):
+            w.setFocusPolicy(Qt.TabFocus)
 
         self._sync_widgets()
         self._sync_scroll()
@@ -1014,6 +1039,186 @@ QToolButton#chip:disabled {{ color: {theme.TEXT_FAINT}; background: {theme.SURFA
         sp.installEventFilter(self)
         return sp
 
+    def _build_pages(self) -> QHBoxLayout:
+        """The tab bar; the pages go in self._pages (Base: trim/fades/volume; Effects)."""
+        bar = QHBoxLayout()
+        bar.setSpacing(8)
+        self.tabs = Segmented([("base", tr("Base"), tr("Trim, fades and volume")),
+                               ("fx", tr("Effects"), tr("Pitch, speed, reverse and an effect"))])
+        self.tabs.set_value("base")
+        bar.addWidget(self.tabs)
+        bar.addStretch(1)
+        self._pages = QStackedWidget()
+        for build in (self._build_controls, self._build_fx_controls):
+            page = QWidget()
+            lay = build()
+            lay.setContentsMargins(0, 0, 0, 0)
+            page.setLayout(lay)
+            self._pages.addWidget(page)
+        self.tabs.valueChanged.connect(self.show_tab)
+        return bar
+
+    def show_tab(self, name: str) -> None:
+        self.tabs.set_value(name)
+        self._pages.setCurrentIndex(1 if name == "fx" else 0)
+
+    def current_tab(self) -> str:
+        return "fx" if self._pages.currentIndex() == 1 else "base"
+
+    def _build_fx_controls(self) -> QHBoxLayout:
+        row = QHBoxLayout()
+        row.setSpacing(10)
+
+        def value_label(sample: str) -> QLabel:
+            lb = QLabel()
+            lb.setObjectName("dim")
+            lb.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+            lb.setMinimumWidth(QFontMetrics(lb.font()).horizontalAdvance(sample) + 6)
+            return lb
+
+        def chip(text: str, tip: str) -> QToolButton:
+            b = QToolButton()
+            b.setObjectName("chip")
+            b.setText(text)
+            b.setToolTip(tip)
+            b.setCursor(Qt.PointingHandCursor)
+            return b
+
+        # pitch (+ reverse)
+        card, lay = _card("music", tr("Pitch"))
+        lo, hi = PITCH_RANGE
+        line = QHBoxLayout()
+        line.setSpacing(8)
+        self.pitch_slider = _JumpSlider(0)
+        self.pitch_slider.setRange(int(lo * 2), int(hi * 2))      # half semitones
+        self.pitch_slider.setSingleStep(1)
+        self.pitch_slider.setPageStep(2)
+        self.pitch_slider.setMinimumWidth(100)
+        self.pitch_slider.setToolTip(tr("Pitch in semitones; the speed stays (double click: 0)"))
+        self._pitch_label = value_label(self._semitones_text(-11.5))
+        self.pitch_reset = chip("0", tr("Original pitch"))
+        line.addWidget(self.pitch_slider, 1)
+        line.addWidget(self._pitch_label)
+        line.addWidget(self.pitch_reset)
+        lay.addLayout(line)
+        lay.addSpacing(2)
+        self.reverse_check = QCheckBox(tr("Reverse"))
+        self.reverse_check.setToolTip(tr("Plays the kept part backwards"))
+        self.reverse_check.setCursor(Qt.PointingHandCursor)
+        lay.addWidget(self.reverse_check)
+        lay.addStretch(1)
+        row.addWidget(card, 12)
+        self.pitch_slider.valueChanged.connect(lambda v: self._apply(fx={"pitch_semitones": v / 2.0}))
+        self.pitch_reset.clicked.connect(lambda: self._apply(fx={"pitch_semitones": 0.0}))
+        self.reverse_check.toggled.connect(lambda on: self._apply(fx={"reverse": bool(on)}))
+
+        # speed
+        card, lay = _card("fastforward", tr("Speed"))
+        lo, hi = SPEED_RANGE
+        line = QHBoxLayout()
+        line.setSpacing(8)
+        self.speed_slider = _JumpSlider(100)
+        self.speed_slider.setRange(int(round(lo * 100)), int(round(hi * 100)))   # percent
+        self.speed_slider.setSingleStep(5)
+        self.speed_slider.setPageStep(25)
+        self.speed_slider.setMinimumWidth(100)
+        self.speed_slider.setToolTip(tr("Speed; the pitch stays (double click: 1×)"))
+        self._speed_label = value_label(self._speed_text(1.25))
+        self.speed_reset = chip("1×", tr("Original speed"))
+        line.addWidget(self.speed_slider, 1)
+        line.addWidget(self._speed_label)
+        line.addWidget(self.speed_reset)
+        lay.addLayout(line)
+        self._result_hint = QLabel("")
+        self._result_hint.setObjectName("hint")
+        lay.addWidget(self._result_hint)
+        lay.addStretch(1)
+        row.addWidget(card, 12)
+        self.speed_slider.valueChanged.connect(lambda v: self._apply(fx={"speed": v / 100.0}))
+        self.speed_reset.clicked.connect(lambda: self._apply(fx={"speed": 1.0}))
+
+        # effect
+        card, lay = _card("sliders", tr("Effect"))
+        self.effect_combo = QComboBox()
+        self.effect_combo.setCursor(Qt.PointingHandCursor)
+        for key in ("", *EFFECTS):
+            self.effect_combo.addItem(effect_label(key), key)
+        self.effect_combo.setToolTip(tr("One effect, mixed with the sound by its intensity"))
+        lay.addWidget(self.effect_combo)
+        line = QHBoxLayout()
+        line.setSpacing(8)
+        self.amount_slider = _JumpSlider(0)
+        self.amount_slider.setRange(0, 100)
+        self.amount_slider.setSingleStep(1)
+        self.amount_slider.setPageStep(10)
+        self.amount_slider.setMinimumWidth(100)
+        self.amount_slider.setToolTip(tr("Intensity (double click: 0 %)"))
+        self._amount_label = value_label("100 %")
+        line.addWidget(_caption(tr("Intensity")))
+        line.addWidget(self.amount_slider, 1)
+        line.addWidget(self._amount_label)
+        lay.addLayout(line)
+        lay.addStretch(1)
+        row.addWidget(card, 14)
+        self.effect_combo.currentIndexChanged.connect(self._on_effect_chosen)
+        self.amount_slider.valueChanged.connect(lambda v: self._apply(fx={"effect_amount": int(v)}))
+        return row
+
+    def _on_effect_chosen(self, index: int) -> None:
+        name = self.effect_combo.itemData(index) or ""
+        fx = {"effect": name}
+        if not name:
+            fx["effect_amount"] = 0                          # "None": nothing left behind
+        elif self._fx["effect_amount"] == 0:
+            fx["effect_amount"] = DEFAULT_EFFECT_AMOUNT     # audible right away
+        self._apply(fx=fx)
+
+    def _semitones_text(self, st: float) -> str:
+        value = self.locale().toString(abs(st), "f", 0 if st == int(st) else 1)
+        sign = "+" if st > 0 else ("−" if st < 0 else "")
+        return tr("{value} semitones", value=sign + value)
+
+    def _speed_text(self, speed: float) -> str:
+        text = self.locale().toString(float(speed), "f", 2)
+        point = self.locale().decimalPoint()
+        if point in text:
+            text = text.rstrip("0").rstrip(point)
+        return text + "×"
+
+    def _fx_active(self) -> bool:
+        e = effective_edits(self._fx)
+        return any(e[f] != EDIT_DEFAULTS[f] for f in FX_FIELDS)
+
+    def _result_ms(self) -> int | None:
+        """Length of the edited result (ms), once the file length is known."""
+        if not self._trim_ready():
+            return None
+        return result_length_ms(self._fx, self._end - self._start)
+
+    # --- original timeline <-> position in the edited result (speed, reverse)
+    def _mapping(self) -> tuple:
+        """What the mapping depends on. A playing preview keeps the one it started with: an edit
+        only takes effect when the preview restarts (debounced), until then the engine still
+        reports positions of the old result."""
+        return (self._trim_ready(), self._start, self._end, float(self._fx["speed"]),
+                bool(self._fx["reverse"]))
+
+    def _result_offset(self, orig_ms: int, m: tuple | None = None) -> int:
+        """Position in the result (ms from its start) of an original-file position."""
+        ready, start, end, speed, reverse = m or self._mapping()
+        if not ready:
+            return max(0, int(orig_ms))
+        orig = max(start, min(int(orig_ms), end))
+        return int(round(((end - orig) if reverse else (orig - start)) / speed))
+
+    def _orig_ms(self, offset_ms: int, m: tuple | None = None) -> int:
+        """Original-file position heard at `offset_ms` into the result (the echo tail: the end)."""
+        ready, start, end, speed, reverse = m or self._mapping()
+        if not ready:
+            return max(0, int(offset_ms))
+        span = max(0, min(int(round(offset_ms * speed)), end - start))
+        return end - span if reverse else start + span
+
     def _build_controls(self) -> QHBoxLayout:
         row = QHBoxLayout()
         row.setSpacing(10)
@@ -1124,7 +1329,7 @@ QToolButton#chip:disabled {{ color: {theme.TEXT_FAINT}; background: {theme.SURFA
         row.setSpacing(8)
         self.reset_btn = QPushButton(tr("Restore original"))
         self.reset_btn.setIcon(symbol_icon("restart", theme.TEXT_DIM))
-        self.reset_btn.setToolTip(tr("Undo trim, fades, gain and normalization"))
+        self.reset_btn.setToolTip(tr("Undo every edit: trim, fades, volume and effects"))
         self.export_btn = QPushButton(tr("Export…"))
         self.export_btn.setIcon(symbol_icon("folder", theme.TEXT_DIM))
         self.export_btn.setToolTip(tr("Save the result to a new file (the original doesn't change)"))
@@ -1231,7 +1436,9 @@ QToolButton#chip:disabled {{ color: {theme.TEXT_FAINT}; background: {theme.SURFA
     def _fitted(self, edits: dict) -> dict:
         st, en, fi, fo = self._fit_trim(edits["trim_start_ms"], edits["trim_end_ms"],
                                         edits["fade_in_ms"], edits["fade_out_ms"])
-        return self._edits_from(st, en, fi, fo, edits["gain_db"], edits["normalize"])
+        out = self._edits_from(st, en, fi, fo, edits["gain_db"], edits["normalize"])
+        out.update({f: edits[f] for f in FX_FIELDS})   # the stored effects, not the current ones
+        return out
 
     # ------------------------------------------------------------------ model
     def _edits_from(self, start, end, fade_in, fade_out, gain_db, normalize) -> dict:
@@ -1244,6 +1451,7 @@ QToolButton#chip:disabled {{ color: {theme.TEXT_FAINT}; background: {theme.SURFA
             "fade_out_ms": int(fade_out),
             "gain_db": round(float(gain_db), 2),
             "normalize": bool(normalize),
+            **self._fx,
         }
 
     def edits(self) -> dict:
@@ -1253,7 +1461,7 @@ QToolButton#chip:disabled {{ color: {theme.TEXT_FAINT}; background: {theme.SURFA
 
     def is_dirty(self) -> bool:
         self._commit_fields()
-        return self.edits() != self._initial
+        return effective_edits(self.edits()) != effective_edits(self._initial)
 
     def _commit_fields(self) -> None:
         """Apply a value still being typed in a field (Ctrl+S / Space while the field has focus)."""
@@ -1264,11 +1472,18 @@ QToolButton#chip:disabled {{ color: {theme.TEXT_FAINT}; background: {theme.SURFA
     def _trim_ready(self) -> bool:
         return self._duration >= MIN_SELECTION_MS and self._end is not None
 
-    def _apply(self, start=None, end=None, fade_in=None, fade_out=None, gain=None, normalize=None) -> None:
-        """Single entry point for every edit: constrain, store, refresh widgets, restart preview."""
+    def _apply(self, start=None, end=None, fade_in=None, fade_out=None, gain=None, normalize=None,
+               fx: dict | None = None) -> None:
+        """Single entry point for every edit: constrain, store, refresh widgets, restart preview.
+        `fx`: some of FX_FIELDS (validated and clamped like Library.update_sound does)."""
         if self._syncing:
             return
         before = self.edits()
+        for key, value in (fx or {}).items():
+            try:
+                self._fx[key] = _edit_value(key, value, self._fx[key])
+            except ValueError:
+                pass
         if self._trim_ready():
             if start is not None:
                 self._start = max(0, min(int(start), self._end - MIN_SELECTION_MS))
@@ -1329,8 +1544,36 @@ QToolButton#chip:disabled {{ color: {theme.TEXT_FAINT}; background: {theme.SURFA
             self.gain_reset.setEnabled(self._gain_db != 0.0)
             self.normalize_check.setChecked(self._normalize)
             self.wave.set_gain_linear(self._display_gain())
+            self._sync_fx_widgets()
         finally:
             self._syncing = False
+
+    def _sync_fx_widgets(self) -> None:
+        fx = self._fx
+        st, speed, name, amount = fx["pitch_semitones"], fx["speed"], fx["effect"], fx["effect_amount"]
+        self.pitch_slider.setValue(int(round(st * 2)))
+        self._pitch_label.setText(self._semitones_text(st))
+        self.pitch_reset.setEnabled(st != 0.0)
+        self.reverse_check.setChecked(bool(fx["reverse"]))
+        self.speed_slider.setValue(int(round(speed * 100)))
+        self._speed_label.setText(self._speed_text(speed))
+        self.speed_reset.setEnabled(speed != 1.0)
+        index = self.effect_combo.findData(name)
+        self.effect_combo.setCurrentIndex(max(0, index))
+        self.amount_slider.setEnabled(bool(name))
+        self.amount_slider.setValue(int(amount))
+        self._amount_label.setText(f"{int(amount)} %" if name else "—")
+        tab = self.tabs.button("fx")
+        if tab is not None:   # a dot: there are effects even while the Base tab is shown
+            tab.setText(tr("Effects") + (" •" if self._fx_active() else ""))
+        result = self._result_ms()
+        self._result_hint.setText(tr("Result: {length}", length=self._seconds(result))
+                                  if result is not None else "")
+        if self._duration:
+            text = tr("Original {time}", time=format_time(self._duration, 2))
+            if result is not None and result != self._end - self._start:
+                text += "  ·  " + tr("Result {time}", time=format_time(result, 2))
+            self._orig_label.setText(text)
 
     def _seconds(self, ms: int) -> str:
         return self.locale().toString(ms / 1000.0, "f", 3) + " s"
@@ -1345,6 +1588,10 @@ QToolButton#chip:disabled {{ color: {theme.TEXT_FAINT}; background: {theme.SURFA
 
     def reset_to_original(self) -> None:
         """Clears every edit in the dialog (the library changes only on Save)."""
+        neutral = {f: EDIT_DEFAULTS[f] for f in FX_FIELDS}
+        fx_changed, self._fx = self._fx != neutral, neutral
+        if fx_changed and self._previewing:
+            self._restart_timer.start()      # _apply only notices the fields it sets
         self._apply(gain=0.0, normalize=False)
         if self._trim_ready():
             self._fade_in = self._fade_out = 0
@@ -1359,24 +1606,36 @@ QToolButton#chip:disabled {{ color: {theme.TEXT_FAINT}; background: {theme.SURFA
     def is_previewing(self) -> bool:
         return self._previewing
 
+    def _on_space(self) -> None:
+        """Space plays/stops the preview, unless a button, check box, tab or the effect menu has
+        the keyboard focus: then it acts on it, as Space does everywhere else."""
+        fw = self.focusWidget()
+        if isinstance(fw, QComboBox) and fw.isEnabled():
+            fw.showPopup()
+        elif isinstance(fw, QAbstractButton) and fw is not self._play and fw.isEnabled():
+            fw.click()
+        else:
+            self.toggle_preview()
+
     def toggle_preview(self) -> None:
         if self._previewing:
             self.stop_preview()
         else:
-            self.start_preview(self._start if self._trim_ready() else None)
+            self.start_preview(None)
 
     def start_preview(self, orig_ms: int | None = None) -> None:
-        """Preview the edited result from `orig_ms` (original timeline; None = selection start)."""
+        """Preview the edited result from `orig_ms` (original timeline; None or outside the
+        selection = the beginning of the result, which is the selection END when reversed)."""
         if not self._can_preview or self._cleaned:
             return
         self._commit_fields()
         self._restart_timer.stop()
-        start = self._start if self._trim_ready() else 0
         offset = 0
-        if orig_ms is not None and self._trim_ready():
-            if orig_ms < self._start or orig_ms >= self._end - 1:
-                orig_ms = self._start
-            offset = max(0, orig_ms - start)
+        if orig_ms is not None and self._trim_ready() and self._start <= orig_ms < self._end - 1:
+            offset = self._result_offset(orig_ms)
+            if offset >= round((self._end - self._start) / float(self._fx["speed"])) - 1:
+                offset = 0       # at the end of the result (reversed: the selection start)
+        self._pv_map = self._mapping()
         self._in_engine_call = True
         try:
             self._engine.preview(self._path, self.edits(), int(offset))
@@ -1386,7 +1645,7 @@ QToolButton#chip:disabled {{ color: {theme.TEXT_FAINT}; background: {theme.SURFA
             self._set_status(tr("Preview failed: {error}", error=exc), "error")
             return
         self._in_engine_call = False
-        self._last_pos = start + offset
+        self._last_pos = self._orig_ms(offset)
         self._set_previewing(True)
         self.wave.set_playhead(self._last_pos, True)
 
@@ -1419,7 +1678,9 @@ QToolButton#chip:disabled {{ color: {theme.TEXT_FAINT}; background: {theme.SURFA
     def _on_preview_position(self, ms: int) -> None:
         if not self._previewing:
             return
-        self._last_pos = int(ms)
+        # the engine reports trim start + the position in the result it is playing
+        m = self._pv_map or self._mapping()
+        self._last_pos = self._orig_ms(int(ms) - (m[1] if m[0] else 0), m)
         self.wave.set_playhead(self._last_pos, True)
         self._update_pos_label()
 
@@ -1444,12 +1705,13 @@ QToolButton#chip:disabled {{ color: {theme.TEXT_FAINT}; background: {theme.SURFA
 
     def jump(self, where: str) -> None:
         """Home/End: move the playhead to the selection start/end (restarting/stopping the preview)."""
-        if self._trim_ready():
-            target = self._start if where == "start" else self._end
+        if self._trim_ready():   # start/end of the RESULT (mirrored when reversed)
+            first, last = self._orig_ms(0), self._orig_ms(self._result_ms())
+            target = first if where == "start" else last
         else:
             target = 0 if where == "start" else (self._duration or 0)
         if where == "start" and self._previewing:
-            self.start_preview(target)
+            self.start_preview(None)
             return
         if where == "end" and self._previewing:
             self.stop_preview()
@@ -1561,7 +1823,7 @@ QToolButton#chip:disabled {{ color: {theme.TEXT_FAINT}; background: {theme.SURFA
         box.setIcon(QMessageBox.NoIcon)
         box.setWindowTitle(tr("Unsaved changes"))
         box.setText(tr("Close without saving the changes?"))
-        box.setInformativeText(tr("Trim, fades and volume will go back to how they were."))
+        box.setInformativeText(tr("Trim, fades, volume and effects will go back to how they were."))
         discard = box.addButton(tr("Discard changes"), QMessageBox.DestructiveRole)
         discard.setObjectName("danger")
         keep = box.addButton(tr("Keep editing"), QMessageBox.RejectRole)

@@ -247,4 +247,67 @@ check("deadline abort: .part file removed, slot freed, nothing added",
 check("default overall deadline is 10 minutes",
       WebImporter(wlib).total_timeout_ms == 10 * 60_000)
 srv.shutdown()
+
+# ------------------------------------------------------------------ pitch / speed / reverse / effect (R5)
+from soundboard.config import EDIT_DEFAULTS, EFFECTS  # noqa: E402
+
+fd = tempfile.mkdtemp()
+fwav = make_tone(os.path.join(fd, "fx.wav"), 440, 1.0)
+flib = Library(os.path.join(fd, "cfg"))
+f = flib.add_sound(fwav, "FX").id
+check("fx: new sound has neutral pitch/speed/reverse/effect",
+      all(getattr(flib.get(f), k) == EDIT_DEFAULTS[k] for k in
+          ("pitch_semitones", "speed", "reverse", "effect", "effect_amount")))
+for field, value in (("pitch_semitones", 3.0), ("speed", 1.5), ("reverse", True)):
+    flib.update_sound(f, **{field: value})
+    check(f"fx: {field} alone counts as an edit", flib.get(f).has_edits())
+    flib.update_sound(f, **{field: EDIT_DEFAULTS[field]})
+    check(f"fx: {field} back to neutral = no edit", not flib.get(f).has_edits())
+# an effect needs both a name and an amount (the editor keeps the chosen effect at 0 %)
+flib.update_sound(f, effect="robot")
+check("fx: an effect at 0 % is kept but is no edit", flib.get(f).effect == "robot" and not flib.get(f).has_edits())
+flib.update_sound(f, effect="", effect_amount=40)
+check("fx: an amount without an effect is no edit", not flib.get(f).has_edits())
+flib.update_sound(f, effect="robot", effect_amount=40)
+check("fx: effect + amount is an edit", flib.get(f).has_edits())
+flib.update_sound(f, effect="", effect_amount=0)
+for field, value, want in (("pitch_semitones", 99, 12.0), ("pitch_semitones", -13.3, -12.0),
+                           ("pitch_semitones", 3.3, 3.5), ("pitch_semitones", -0.2, 0.0),
+                           ("speed", 0.1, 0.5), ("speed", 5, 2.0), ("speed", 1.234, 1.23),
+                           ("effect_amount", 150, 100), ("effect_amount", -4, 0), ("effect_amount", 33.6, 34),
+                           ("effect", None, ""), ("effect", "", "")):
+    flib.update_sound(f, **{field: value})
+    got = getattr(flib.get(f), field)
+    check(f"fx: {field}={value!r} stored as {want!r}", got == want and type(got) is type(want), repr(got))
+flib.update_sound(f, pitch_semitones=-0.2)
+check("fx: -0.2 semitones rounds to +0.0, not -0.0", str(flib.get(f).pitch_semitones) == "0.0",
+      str(flib.get(f).pitch_semitones))
+for field, value in (("pitch_semitones", float("nan")), ("pitch_semitones", True), ("speed", "fast"),
+                     ("speed", float("inf")), ("reverse", 1), ("effect", "chorus"), ("effect", 3),
+                     ("effect_amount", None)):
+    check(f"fx: {field}={value!r} refused", raises(lambda: flib.update_sound(f, **{field: value})))
+flib.update_sound(f, pitch_semitones=-5.5, speed=0.75, reverse=True, effect="echo", effect_amount=60)
+flib.flush()
+again = Library(os.path.join(fd, "cfg")).get(f)
+check("fx: saved and loaded back",
+      (again.pitch_semitones, again.speed, again.reverse, again.effect, again.effect_amount)
+      == (-5.5, 0.75, True, "echo", 60), str(again))
+raw = json.load(open(os.path.join(fd, "cfg", "config.json")))
+entry = next(e for e in raw["sounds"] if e["id"] == f)
+entry.update(pitch_semitones="x", speed=9, reverse="yes", effect="chorus", effect_amount=1000)
+json.dump(raw, open(os.path.join(fd, "cfg", "config.json"), "w"))
+bad = Library(os.path.join(fd, "cfg")).get(f)
+check("fx: bad values in config.json fall back or clamp, the sound still loads",
+      (bad.pitch_semitones, bad.speed, bad.reverse, bad.effect, bad.effect_amount) == (0.0, 2.0, False, "", 100),
+      str(bad))
+old = os.path.join(fd, "old")
+os.makedirs(old)
+json.dump({"version": 1, "settings": {}, "sounds": [{"id": "o1", "name": "Old", "path": fwav, "gain_db": 3.0}]},
+          open(os.path.join(old, "config.json"), "w"))
+o = Library(old).get("o1")
+check("fx: a 0.2.x config (no new keys) loads with neutral values",
+      o is not None and o.gain_db == 3.0 and all(getattr(o, k) == EDIT_DEFAULTS[k] for k in
+                                                  ("pitch_semitones", "speed", "reverse", "effect", "effect_amount")))
+check("fx: EFFECTS lists the five planned effects",
+      EFFECTS == ("echo", "telephone", "bass", "robot", "distortion"))
 sys.exit(summary())

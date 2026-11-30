@@ -14,9 +14,9 @@
 
 PoundSad is a PySide6 desktop app for PipeWire. Your friends on Discord hear the sounds mixed into your voice. You keep your mic filters (for example Easy Effects), and your voice apps need no settings change.
 
-| List view | Audio editor | Settings |
-|---|---|---|
-| ![List view](docs/screenshots/main-list.png) | ![Audio editor](docs/screenshots/editor.png) | ![Settings](docs/screenshots/settings.png) |
+| List view | Audio editor | Editor effects | Settings |
+|---|---|---|---|
+| ![List view](docs/screenshots/main-list.png) | ![Audio editor](docs/screenshots/editor.png) | ![Editor effects](docs/screenshots/editor-effects.png) | ![Settings](docs/screenshots/settings.png) |
 
 > **Status:** young project, built and tested on one setup: **KDE Plasma 6 on Wayland, Bazzite (Fedora Atomic), PipeWire + WirePlumber**. Other desktops and distros should work, except global shortcuts, which need KDE (see [Limitations](#en-limitations)).
 
@@ -38,6 +38,7 @@ PoundSad is a PySide6 desktop app for PipeWire. Your friends on Discord hear the
 - **Hear myself:** choose the output device, with separate volumes for you and for the microphone.
 - **Global shortcuts** through KDE's KGlobalAccel: play and stop per sound, and *Stop all*. They work while a game or another window has focus. Keys already used by KDE or another app are refused, never stolen.
 - **Non-destructive audio editor:** waveform with zoom, trim handles, fade in/out, gain, normalize, a preview that plays only in your headphones (never into the mic), and export to mp3 / ogg / opus / wav / flac / m4a. The original file is never modified.
+- **Effects in the editor:** pitch (±12 semitones, same speed), speed (0.5×–2×, same pitch), reverse, and one effect with an intensity: echo, telephone, bass boost, robot or distortion.
 - **Web import:** the add buttons on sites like [uwupad.me](https://uwupad.me) open `soundpad://` links, which PoundSad handles. You can also drag a link to an audio file from your browser into the window. Downloads go to a folder you choose.
 - **Import from other apps:** programs such as the [Nagare](https://github.com/ilkebabbaro/nagare) browser extension can send their downloads straight into PoundSad through a local socket. See [Receiving files from other apps](#en-import-api).
 - **Tray icon**, close to tray, and optional start at login (minimized to the tray).
@@ -169,7 +170,8 @@ Shortcuts work only while PoundSad is running. Use the tray and start at login t
 Choose **Edit audio…** in the detail panel or the right-click menu.
 
 - Drag the handles to trim, and the knobs to set fade in and fade out. Gain is ±20 dB, and normalize sets the peak to −1 dBFS.
-- **Preview** plays the edited result only on your monitor output, never into the microphone.
+- The **Effects** tab changes pitch (in semitones, the speed stays), speed (the pitch stays) and direction (**Reverse**), and adds one effect: echo, telephone, bass boost, robot or distortion, with its intensity. A dot on the tab means that effects are set. When the speed or the echo changes the length, the header shows the result's length next to the original.
+- **Preview** plays the edited result only on your monitor output, never into the microphone. Click the waveform to listen from that point, also with speed or reverse set.
 - **Save** stores the edits with the sound. The file on disk is untouched. Edited sounds show an *Edited* badge, and **Restore original** removes all edits.
 - **Export…** writes a new file (mp3, ogg, opus, wav, flac or m4a), which you can then add to the board as a separate sound.
 
@@ -360,6 +362,7 @@ Le schermate sono [in cima alla pagina](#top) e nella [sezione inglese](#english
 - **Ascoltami:** scegli il dispositivo di uscita, con volumi separati per te e per il microfono.
 - **Scorciatoie globali** tramite KGlobalAccel di KDE: riproduci e ferma per ogni suono, più *Ferma tutto*. Funzionano anche mentre un gioco o un'altra finestra è in primo piano. I tasti già usati da KDE o da altre app vengono rifiutati, mai rubati.
 - **Editor audio non distruttivo:** forma d'onda con zoom, maniglie di taglio, dissolvenza in entrata e in uscita, amplificazione, normalizzazione, anteprima solo in cuffia (mai nel microfono) ed esportazione in mp3 / ogg / opus / wav / flac / m4a. Il file originale non viene mai modificato.
+- **Effetti nell'editor:** tono (±12 semitoni, stessa velocità), velocità (da 0,5× a 2×, stesso tono), inversione e un effetto con la sua intensità: eco, telefono, bassi potenziati, robot o distorsione.
 - **Importazione dal web:** i pulsanti per aggiungere i suoni di siti come [uwupad.me](https://uwupad.me) aprono link `soundpad://`, che PoundSad gestisce. Puoi anche trascinare nella finestra un link a un file audio dal browser. I download finiscono in una cartella a tua scelta.
 - **Importazione da altre app:** programmi come l'estensione per browser [Nagare](https://github.com/ilkebabbaro/nagare) possono mandare i loro download direttamente a PoundSad tramite un socket locale. Vedi [Ricevere file da altre app](#it-import-api).
 - **Icona nell'area di notifica**, chiusura nell'area di notifica e avvio all'accesso facoltativo (ridotto a icona).
@@ -491,7 +494,8 @@ Le scorciatoie funzionano solo mentre PoundSad è in esecuzione. Usa l'area di n
 Scegli **Modifica audio…** nel pannello dei dettagli o nel menu del clic destro.
 
 - Trascina le maniglie per tagliare, e i cursori per la dissolvenza in entrata e in uscita. L'amplificazione va da −20 a +20 dB, e la normalizzazione porta il picco a −1 dBFS.
-- **Anteprima** riproduce il risultato solo sulla tua uscita di ascolto, mai nel microfono.
+- La scheda **Effetti** cambia il tono (in semitoni, la velocità resta), la velocità (il tono resta) e il verso (**Inverti**), e aggiunge un effetto: eco, telefono, bassi potenziati, robot o distorsione, con la sua intensità. Un pallino sulla scheda indica che ci sono effetti attivi. Quando la velocità o l'eco cambiano la durata, l'intestazione mostra la durata del risultato accanto a quella originale.
+- **Anteprima** riproduce il risultato solo sulla tua uscita di ascolto, mai nel microfono. Clicca sulla forma d'onda per ascoltare da quel punto, anche con velocità o inversione.
 - **Salva** memorizza le modifiche insieme al suono. Il file su disco non viene toccato. I suoni modificati mostrano l'etichetta *Modificato*, e **Ripristina originale** rimuove tutte le modifiche.
 - **Esporta…** scrive un nuovo file (mp3, ogg, opus, wav, flac o m4a), che puoi poi aggiungere alla soundboard come suono separato.
 

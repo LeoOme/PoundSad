@@ -192,6 +192,16 @@ def draw_symbol(p: QPainter, name: str, rect: QRectF, color: QColor) -> None:
         path.lineTo(8.5, 18)
         path.closeSubpath()
         p.drawPath(path)
+    elif name == "fastforward":
+        p.setPen(_pen(color, 1.2))
+        p.setBrush(color)
+        for x in (4.0, 12.0):
+            path = QPainterPath()
+            path.moveTo(x, 7)
+            path.lineTo(x + 8, 12)
+            path.lineTo(x, 17)
+            path.closeSubpath()
+            p.drawPath(path)
     elif name == "search":
         p.setPen(_pen(color, 2.0))
         p.drawEllipse(QPointF(10.5, 10.5), 5.5, 5.5)

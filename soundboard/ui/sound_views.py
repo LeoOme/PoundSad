@@ -64,9 +64,11 @@ def format_duration(ms: int | None) -> str:
 # --- Model ------------------------------------------------------------------
 
 def _duration_key(s) -> tuple:
-    """What the shown duration depends on: the file and the trim (fades/gain don't change it).
-    Sounds are edited in place, so the model keeps these values, not the objects."""
-    return (s.path, s.trim_start_ms, s.trim_end_ms)
+    """What the shown duration depends on: the file, the trim, the speed and an echo tail
+    (fades, gain, pitch and the other effects don't change it). Sounds are edited in place, so
+    the model keeps these values, not the objects."""
+    echo = s.effect == "echo" and s.effect_amount > 0
+    return (s.path, s.trim_start_ms, s.trim_end_ms, s.speed, echo)
 
 
 class SoundModel(QAbstractListModel):

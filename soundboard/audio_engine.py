@@ -36,8 +36,13 @@ Non-destructive edits (``Sound`` trim / normalize / gain / fades; the file is ne
 are applied at decode time, so the cached PCM, ``duration_ms`` and both outputs reflect them.
 Sounds without edits keep the fast ``QAudioDecoder`` path. Edited sounds are decoded by ffmpeg
 (``_EditedDecodeJob``) with the chain, in this order:
-``[-ss coarse] atrim,asetpts → aresample=48000,aformat=s16:stereo → volume=<normalize·gain>
-→ [alimiter] → afade in → afade out``. Trimming uses ``atrim`` (sample exact; plain input
+``[-ss coarse] atrim,asetpts → [areverse] → [pitch/speed] → aresample=48000
+→ [aformat=flt:stereo → effect → alimiter] → aformat=s16:stereo → volume=<normalize·gain>
+→ [alimiter] → afade in → afade out``. Pitch and speed use ``rubberband`` (independent, good
+quality; in the ffmpeg of every packaged distribution), else ``asetrate``+``atempo``. The effect
+(``_effect_filters``) is mixed wet/dry by its amount inside the same ``-af`` graph and limited,
+so normalize measures the final sound. Speed changes the length (trimmed / speed): its exact value
+is only known after decoding, so fades and normalize then use the two-pass mode. Trimming uses ``atrim`` (sample exact; plain input
 ``-ss`` was ~5 ms off on AAC); for late trim starts a coarse input ``-ss`` lands
 ``SEEK_MARGIN_S`` earlier and ``atrim`` cuts relative to it. Fades are linear and clamped to
 half the trimmed length each; the fade-out start needs that length.
@@ -88,15 +93,17 @@ os.environ.setdefault("QT_FFMPEG_DECODING_HW_DEVICE_TYPES", ",")
 os.environ.setdefault("QT_FFMPEG_ENCODING_HW_DEVICE_TYPES", ",")
 
 import re  # noqa: E402
+import subprocess  # noqa: E402
 import sys  # noqa: E402
+import threading  # noqa: E402
 import time  # noqa: E402
 import traceback  # noqa: E402
 from array import array  # noqa: E402
 from collections import OrderedDict, deque  # noqa: E402
 
 from .i18n import tr  # noqa: E402
-from .config import (EDIT_FIELDS, NORMALIZE_PEAK_DB, SUPPORTED_VIDEO_EXTS,  # noqa: E402
-                     _edit_value)
+from .config import (ECHO_DELAYS_MS, EDIT_DEFAULTS, EDIT_FIELDS, NORMALIZE_PEAK_DB,  # noqa: E402
+                     SUPPORTED_VIDEO_EXTS, _edit_value, effective_edits)
 from PySide6.QtCore import (QByteArray, QBuffer, QCoreApplication, QEvent, QIODevice,  # noqa: E402
                             QObject, QProcess, QThread, QTimer, QUrl, Signal, Slot)
 from PySide6.QtMultimedia import (QAudioDecoder, QAudioDevice, QAudioFormat,  # noqa: E402
@@ -154,8 +161,7 @@ EXPORT_FORMATS = {
     ".m4a": (["-c:a", "aac", "-b:a", "192k"], "ipod"),
 }
 
-_EDIT_DEFAULTS = {"trim_start_ms": 0, "trim_end_ms": None, "fade_in_ms": 0, "fade_out_ms": 0,
-                  "gain_db": 0.0, "normalize": False}
+_EDIT_DEFAULTS = EDIT_DEFAULTS
 
 
 def normalize_edits(edits) -> dict:
@@ -173,11 +179,11 @@ def normalize_edits(edits) -> dict:
                                     value=repr(value))) from None
     if out["trim_end_ms"] is not None and out["trim_end_ms"] - out["trim_start_ms"] < 50:
         raise ValueError(tr("The part to keep must be at least 50 ms long"))
-    return out
+    return effective_edits(out)
 
 
 def sound_edits(sound) -> dict:
-    return {k: getattr(sound, k) for k in EDIT_FIELDS}
+    return effective_edits({k: getattr(sound, k) for k in EDIT_FIELDS})
 
 
 def edit_key(edits: dict) -> tuple | None:
@@ -219,7 +225,14 @@ def _decode_args(path: str, edits: dict, post: list[str] | None = None,
         trim.append(f"end={_fmt_s(end - pre)}")
     if trim:
         filters += ["atrim=" + ":".join(trim), "asetpts=PTS-STARTPTS"]
-    filters += [f"aresample={SAMPLE_RATE}", "aformat=sample_fmts=s16:channel_layouts=stereo"]
+    if edits["reverse"]:
+        filters.append("areverse")
+    stretch = _pitch_speed_filters(edits)
+    if stretch:
+        filters += [f"aresample={SAMPLE_RATE}", *stretch]
+    filters.append(f"aresample={SAMPLE_RATE}")
+    filters += _effect_filters(edits)
+    filters.append("aformat=sample_fmts=s16:channel_layouts=stereo")
     if stats:
         filters.append("astats=measure_perchannel=none:measure_overall=Min_level+Max_level")
     filters += post or []
@@ -227,13 +240,116 @@ def _decode_args(path: str, edits: dict, post: list[str] | None = None,
                    "-ac", str(CHANNELS), "-"]
 
 
+_FILTERS: set[str] | None = None
+_FILTERS_LOCK = threading.Lock()
+
+
+def _ffmpeg_filters() -> set[str]:
+    """Names of the filters of the ffmpeg in PATH (asked once per process; empty on failure).
+    The engine warms this up in a background thread, so the GUI thread rarely waits for it."""
+    global _FILTERS
+    with _FILTERS_LOCK:
+        if _FILTERS is not None:
+            return _FILTERS
+        try:
+            out = subprocess.run(["ffmpeg", "-hide_banner", "-filters"], capture_output=True,
+                                 text=True, timeout=10, stdin=subprocess.DEVNULL).stdout
+            _FILTERS = {parts[1] for parts in (ln.split() for ln in out.splitlines())
+                        if len(parts) >= 3 and "->" in parts[2]}
+        except (OSError, subprocess.SubprocessError):
+            _FILTERS = set()
+        return _FILTERS
+
+
+def _use_rubberband() -> bool:
+    """rubberband for pitch/speed, unless missing (or SOUNDBOARD_NO_RUBBERBAND=1, for tests)."""
+    if os.environ.get("SOUNDBOARD_NO_RUBBERBAND", "") == "1":
+        return False
+    return "rubberband" in _ffmpeg_filters()
+
+
+def _time_stretched(edits: dict) -> bool:
+    """Pitch or speed changed: the output length is only known after decoding."""
+    return edits["speed"] != 1.0 or edits["pitch_semitones"] != 0.0
+
+
+def _effect_tail_frames(edits: dict) -> int:
+    """Frames an effect adds after the end (the echo rings out for its longest delay)."""
+    if edits["effect"] == "echo" and edits["effect_amount"] > 0:
+        return _ms_frames(max(ECHO_DELAYS_MS))
+    return 0
+
+
+def _pitch_speed_filters(edits: dict) -> list[str]:
+    """Pitch (semitones, length kept) and speed (pitch kept), on 48 kHz input."""
+    st, speed = float(edits["pitch_semitones"]), float(edits["speed"])
+    if st == 0.0 and speed == 1.0:
+        return []
+    ratio = 2.0 ** (st / 12.0)
+    if _use_rubberband():
+        return [f"rubberband=tempo={speed:.6f}:pitch={ratio:.6f}:pitchq=quality:channels=together"]
+    out = []
+    if st != 0.0:   # resampling shifts pitch and speed together; atempo then fixes the speed
+        out += [f"asetrate={int(round(SAMPLE_RATE * ratio))}", f"aresample={SAMPLE_RATE}"]
+    tempo = speed / ratio
+    while tempo < 0.5:
+        out.append("atempo=0.5")
+        tempo /= 0.5
+    while tempo > 2.0:
+        out.append("atempo=2.0")
+        tempo /= 2.0
+    if abs(tempo - 1.0) > 1e-9:
+        out.append(f"atempo={tempo:.6f}")
+    return out
+
+
+def _wet_dry(wet: str, amount: float) -> str:
+    """``wet`` mixed with the untouched signal: amount 0..1 of wet (one -af graph, no new I/O)."""
+    return (f"asplit=2[fxdry][fxwet];[fxwet]{wet}[fxout];[fxdry][fxout]"
+            f"amix=inputs=2:weights='{1.0 - amount:.4f} {amount:.4f}':normalize=0")
+
+
+def _effect_filters(edits: dict) -> list[str]:
+    """The effect at its amount (1..100 %), on 48 kHz float stereo; [] for none. A limiter
+    follows, so loud results are not clipped when converted back to 16 bit."""
+    name, amount = edits["effect"], int(edits["effect_amount"])
+    if not name or amount <= 0:
+        return []
+    a = amount / 100.0
+    if name == "echo":
+        fx = (f"aecho=in_gain=1:out_gain=1:delays={'|'.join(map(str, ECHO_DELAYS_MS))}"
+              f":decays={0.6 * a:.4f}|{0.4 * a:.4f}|{0.25 * a:.4f}")
+    elif name == "bass":
+        fx = f"bass=gain={18.0 * a:.2f}:frequency=110:width_type=o:width=0.8"
+    elif name == "telephone":
+        fx = _wet_dry("highpass=f=350,highpass=f=350,lowpass=f=3200,lowpass=f=3200,"
+                      "acrusher=bits=10:mode=log:aa=1:mix=0.4", a)
+    elif name == "robot":
+        fx = _wet_dry("afftfilt=real='hypot(re,im)':imag='0':win_size=1024:overlap=0.75", a)
+    elif name == "distortion":
+        fx = (f"acrusher=level_in=1:level_out=1:bits={16.0 - 12.0 * a:.2f}:mode=log:aa=0.5"
+              f":samples={1.0 + 3.0 * a:.2f}:mix={a:.3f}")
+    else:
+        return []
+    ceiling = 10 ** (LIMITER_CEILING_DB / 20.0)
+    return ["aformat=sample_fmts=flt:channel_layouts=stereo", fx,
+            f"alimiter=limit={ceiling:.6f}:attack=5:release=50:level=0:latency=1"]
+
+
 def _expected_frames(edits: dict, source_frames: int | None) -> int | None:
-    """Length of the trimmed clip in 48 kHz frames, if it can be known before decoding."""
+    """Length of the result in 48 kHz frames, if it can be known before decoding. rubberband
+    almost always gives exactly round(trimmed / speed) (measured; with pitch and speed < 1 it can
+    be a few ms short: the single pass then sees the wrong length and redoes it in two passes).
+    The atempo fallback is not exact (None)."""
+    if _time_stretched(edits) and not _use_rubberband():
+        return None
     start = _ms_frames(edits["trim_start_ms"])
     end = _ms_frames(edits["trim_end_ms"]) if edits["trim_end_ms"] is not None else None
     if source_frames is not None:
         end = source_frames if end is None else min(end, source_frames)
-    return None if end is None else max(0, end - start)
+    if end is None:
+        return None
+    return int(round(max(0, end - start) / float(edits["speed"]))) + _effect_tail_frames(edits)
 
 
 def _post_filters(edits: dict, frames: int | None, peak: float | None) -> tuple[list[str], dict]:
@@ -708,7 +824,8 @@ class _EditedDecodeJob(QObject):
         extra = data.size() % BYTES_PER_FRAME
         if extra:
             data.chop(extra)
-        if not run.ok or data.size() < BYTES_PER_FRAME:
+        tail = _effect_tail_frames(self.edits)    # an echo rings out even after no input
+        if not run.ok or data.size() < BYTES_PER_FRAME * (tail + 1):
             if run.ok and self.edits["trim_start_ms"] > 0:
                 self._finish(None, tr("The selected part is past the end of the file"))
             else:
@@ -716,7 +833,9 @@ class _EditedDecodeJob(QObject):
             return None
         frames = data.size() // BYTES_PER_FRAME
         end = self.edits["trim_end_ms"]
-        if end is None or frames < _ms_frames(end - self.edits["trim_start_ms"]) - 96:
+        if _time_stretched(self.edits) or _effect_tail_frames(self.edits):
+            pass                            # the output length says nothing about the file's
+        elif end is None or frames < _ms_frames(end - self.edits["trim_start_ms"]) - 96:
             # the clip runs to the end of the file: now its length is known
             self.source_frames = frames + _ms_frames(self.edits["trim_start_ms"])
         return data
@@ -1258,7 +1377,7 @@ class AudioEngine(QObject):
     playing_changed = Signal(str, bool)   # sound_id, any voice of it playing
     error = Signal(str, str)              # sound_id, translated message
     # Editor preview (monitor device only, never the mic)
-    preview_position = Signal(int)        # ms in the ORIGINAL file's timeline, ~30 Hz while playing
+    preview_position = Signal(int)        # trim start + ms into the edited result, ~30 Hz while playing
     preview_stopped = Signal()            # preview ended (end of clip, stop_preview, error)
     preview_failed = Signal(str)          # translated message (followed by preview_stopped)
     export_finished = Signal(str, str)    # dest_path, error ("" = success)
@@ -1273,6 +1392,7 @@ class AudioEngine(QObject):
 
     def __init__(self, library, parent=None):
         super().__init__(parent)
+        threading.Thread(target=_ffmpeg_filters, name="ffmpeg-filters", daemon=True).start()
         self._library = library
         self._shut_down = False
 
