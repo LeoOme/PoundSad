@@ -40,17 +40,17 @@ jobs:
             pyside6: PySide6
             informative: true
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           path: poundsad
           persist-credentials: false
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           repository: ilkebabbaro/nagare
           ref: ${{ matrix.nagare_ref }}
           path: nagare
           persist-credentials: false
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
       # ffmpeg: the test makes its sample sounds with it.
