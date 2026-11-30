@@ -177,6 +177,32 @@ Not a planned step: PR #3 by ilkebabbaro (branch `port-windows-macos`, from v0.3
 - **Not changed:** `desktop.yml` still builds the macOS arm64 DMG on every `v*` tag. A missing
   arm64 runner there blocks the release job: re-run the cancelled job before the release is final.
 
+## Review of `hotkeys_native.py` and `device_router.py` (2026-11-30)
+
+Two clean-context reviews (one per module), then a review of the fixes in two rounds (round 2: no
+issues). All findings verified in the code and fixed, each with tests on fakes
+(`test_platform_port.py` +18, `test_hotkeys_native.py` +8):
+
+- `device_router.py`, passthrough (real mic mixed into the cable):
+  - **important:** a stream that died without the device list changing (driver or audio service
+    reset, sleep/resume, exclusive mode, format change) went unnoticed while the UI still said
+    the voice was mixed in. Now the streams' errors are watched, plus 3 s without audio from the
+    microphone; a dead or failed run is restarted every time (2 s, doubling up to 60 s; reset by
+    a 30 s run or a new choice), and the error is shown once per episode;
+  - a late failure of a replaced start left the mic going into the cable after "don't mix": every
+    start now has a generation number and stale reports are ignored;
+  - shutdown: the worker stops and ends its thread itself; a stuck thread is kept alive
+    (`_STUCK_THREADS`, as in `audio_engine.py`) instead of aborting the process;
+  - the cable's recording-side name was wrong for "Hi-Fi Cable Input", "CABLE-A Input" and other
+    spellings (case-sensitive replace);
+  - doc: a full cable drops new audio (not the oldest); unused `MAX_QUEUE_MS` removed.
+- `hotkeys_native.py`: a key that timed out (the Windows hotkey thread didn't answer in 1 s) was
+  stored as refused and never retried. Now it is retried by a timer (2 s to 60 s); after one
+  timeout the rest of that sync doesn't wait on the thread again, and Library changes don't
+  re-send those keys while the retry is pending (each wait blocked the GUI). "Backend gone"
+  stays a verdict.
+- Checked: `tests/run_all.sh` 22/22 with PoundSad closed, incl. Nagare integration 18/18 (v1.2.0).
+
 ## Status — merged; not released
 
 - **Verified:**
@@ -184,13 +210,15 @@ Not a planned step: PR #3 by ilkebabbaro (branch `port-windows-macos`, from v0.3
   - [x] CI on `main` after the CI changes (`5d1578b`): all green, incl. a manual macOS arm64 run;
   - [x] `tests/run_all.sh` on `main` after the merge, PoundSad closed: 22/22 scripts green, incl.
         Nagare integration 18/18 against both Nagare v1.2.0 and main (2026-11-30);
-  - [x] review before merge limited to workflows, import protocol, config and docs.
-        `hotkeys_native.py`, `device_router.py` and the installer files were not reviewed line
-        by line.
+  - [x] review before merge limited to workflows, import protocol, config and docs;
+        `hotkeys_native.py` and `device_router.py` reviewed afterwards (section above). The
+        installer files (`packaging/desktop/`) were not reviewed line by line.
 - **Open:**
   - [ ] on real Windows/macOS hardware (CI runners have no sound card):
     - sounds reaching a virtual cable;
     - the real mic mixed into the cable;
+    - the passthrough restarting by itself after sleep/resume or a driver reset, and the 3 s
+      no-audio threshold giving no false alarms;
     - a physical hotkey press;
   - [ ] Nagare's copy of `import_client.py` to be updated once the port is released: announce it
         on github.com/ilkebabbaro/nagare;
