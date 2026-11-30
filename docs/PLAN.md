@@ -140,3 +140,40 @@ Out of scope:
   - [x] the user has confirmed.
 - **Release (on "pubblica"):** bump to 0.3.0, date the CHANGELOG section, rebuild and retest the
   packages, commit, tag v0.3.0, GitHub release with the 4 packages + SHA256SUMS.
+
+---
+
+# Contributed: Windows and macOS port (experimental)
+
+Not a planned step: PR #3 by ilkebabbaro (branch `port-windows-macos`, from v0.3.0), merged into
+`main` on 2026-11-30 (merge commit `f33f23f`). The details are in the PR, the CHANGELOG
+(`[Unreleased]`), `docs/ARCHITECTURE.md` and `packaging/desktop/README.md`.
+
+- **What it adds:**
+  - `platform_support.py` (OS paths, bundled ffmpeg, launch command);
+  - `device_router.py` (sounds into a user-installed virtual cable, the real mic mixed in, no driver);
+  - `hotkeys_native.py` (RegisterHotKey / Carbon);
+  - the import transport on Windows (per-user named pipe) and macOS (`$TMPDIR`, `getpeereid`);
+  - Windows installer (Inno Setup) and macOS DMG (`packaging/desktop/`);
+  - CI: `tests.yml` (Linux offscreen + native backends on Windows/macOS), `desktop.yml`
+    (installers, attached to `v*` releases), Dependabot.
+- **Linux:** behaviour unchanged; the import protocol on Linux is identical.
+
+## Status — merged; not released
+
+- **Verified:**
+  - [x] PR CI green on Linux, Windows x64, macOS arm64, macOS x86_64, and Nagare (v1.2.0, main);
+  - [x] `tests/run_all.sh` on `main` after the merge, PoundSad closed: 22/22 scripts green, incl.
+        Nagare integration 18/18 against both Nagare v1.2.0 and main (2026-11-30);
+  - [x] review before merge limited to workflows, import protocol, config and docs.
+        `hotkeys_native.py`, `device_router.py` and the installer files were not reviewed line
+        by line.
+- **Open:**
+  - [ ] on real Windows/macOS hardware (CI runners have no sound card):
+    - sounds reaching a virtual cable;
+    - the real mic mixed into the cable;
+    - a physical hotkey press;
+  - [ ] Nagare's copy of `import_client.py` to be updated once the port is released: announce it
+        on github.com/ilkebabbaro/nagare;
+  - [ ] release: version bump and dated CHANGELOG section, only on the user's explicit
+        "pubblica". A `v*` tag now also builds and attaches the Windows/macOS installers.
