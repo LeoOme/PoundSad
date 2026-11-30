@@ -5,6 +5,8 @@
 # - Windows and macOS: the portable tests plus tests/test_native_backends.py, which drives the
 #   real system backends (named pipe / UNIX socket import transport, instance lock, RegisterHotKey
 #   / Carbon hotkeys, audio devices, Run key / LaunchAgent, the smoke-test mode).
+#   macOS arm64 does not fail the run (continue-on-error): GitHub often has no arm64 runner free
+#   and cancels the job before it starts. Its own result still shows in the job list.
 # Nagare's integration test has its own workflow (nagare.yml).
 name: Tests
 
@@ -72,6 +74,7 @@ jobs:
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
+    continue-on-error: ${{ matrix.optional == true }}
     strategy:
       fail-fast: false
       matrix:
@@ -82,6 +85,7 @@ jobs:
           - name: macOS arm64
             os: macos-26
             ffmpeg: macos-arm64
+            optional: true   # runner capacity: see the header
           - name: macOS x86_64
             os: macos-15-intel
             ffmpeg: macos-x64
