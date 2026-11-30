@@ -51,10 +51,14 @@ for all users, which needs admin rights and goes into `C:\Program Files\PoundSad
 The installer has these options:
 - a desktop shortcut (off by default);
 - start at login (off by default). This is the same setting as the one in the app;
-- open `soundpad://` links with PoundSad (on by default).
+- open `soundpad://` links with PoundSad (on by default, **off when another app already opens
+  them**).
 
-If another app (Soundpad) already handles `soundpad://`, the last installer wins. You can switch
-in **Settings → Apps → Default apps**, where PoundSad is listed.
+PoundSad's name is a play on Soundpad, and both use the `soundpad://` scheme. When Soundpad (or any
+other app) already opens those links, the installer offers the option unchecked, so it never takes
+them over without being asked. A silent install follows `/TASKS` (or the default: on). You can
+switch later in **Settings → Apps → Default apps**, where PoundSad is listed, and the uninstaller
+removes the handler only if it still points to PoundSad.
 
 **macOS:** open the .dmg and drag **PoundSad** onto **Applications**. The first time, use
 right-click → **Open** (see [Gatekeeper](#signing-smartscreen-and-gatekeeper)). macOS then asks

@@ -19,7 +19,8 @@
 ;     "<exe>" --minimized, the same value the app's own setting writes
 ;     (soundboard/platform_support.py: WINDOWS_RUN_VALUE);
 ;   * soundpad:// links: HKA\Software\Classes\soundpad (URL Protocol) -> "<exe>" "%1", plus a
-;     registered-application entry so PoundSad is listed in Settings > Default apps;
+;     registered-application entry so PoundSad is listed in Settings > Default apps; the task is
+;     offered unchecked when another app (Soundpad) already opens soundpad:// links;
 ;   * closes a running PoundSad before installing/uninstalling ("--quit", then taskkill);
 ;   * uninstall removes the Run value and the soundpad handler when they point to this
 ;     installation; it asks (default: keep) before deleting the user's data
@@ -241,6 +242,32 @@ begin
     Sleep(250);
   end;
   Result := False;
+end;
+
+{ Another app already opens soundpad:// links (Soundpad itself uses this scheme): the task is
+  then offered unchecked, so PoundSad never takes the links over without being asked. Our own
+  earlier installation does not count. }
+function ForeignUrlHandler(): Boolean;
+var
+  Value: String;
+begin
+  Result := RegQueryStringValue(HKCR, '{#UrlScheme}\shell\open\command', '', Value)
+            and (Value <> '') and (Pos(Lowercase('{#AppExeName}'), Lowercase(Value)) = 0);
+  if Result then
+    Log('soundpad:// is opened by another app: ' + Value);
+end;
+
+var
+  UrlTaskDefaultSet: Boolean;
+
+procedure CurPageChanged(CurPageID: Integer);
+begin
+  if (CurPageID = wpSelectTasks) and not UrlTaskDefaultSet then
+  begin
+    UrlTaskDefaultSet := True;
+    if ForeignUrlHandler() then
+      WizardSelectTasks('!urlhandler');
+  end;
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
