@@ -43,12 +43,17 @@ jobs:
         run: >
           sudo apt-get update -q && sudo apt-get install -yq --no-install-recommends
           libegl1 libgl1 libxkbcommon0 libfontconfig1 libdbus-1-3 libpulse0 libxcb-cursor0
-          ffmpeg dbus libglib2.0-bin desktop-file-utils
+          ffmpeg dbus libglib2.0-bin desktop-file-utils locales
+          && sudo locale-gen it_IT.UTF-8
       # The PySide6 that PoundSad is tested with and bundles in its packages.
       - run: python -m pip install "PySide6==6.12.0"
       - name: Unit tests
         working-directory: tests
         shell: bash
+        # The tests check Italian texts (SOUNDBOARD_LANG=it) and the app formats numbers with the
+        # system locale (QLocale), so they expect an Italian system: "1,5×", not "1.5×".
+        env:
+          LANG: it_IT.UTF-8
         run: |
           rc=0
           for t in check_hotkey_format test_config_hotkeys test_config_edits test_ui_clicks test_editor_ui \
