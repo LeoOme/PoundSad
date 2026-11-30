@@ -7,8 +7,9 @@ into the real mic (PipeWire, no virtual mic); Windows/macOS builds play into a v
 - Verify: `tests/run_all.sh` (quit PoundSad first, or the audio/PipeWire/KDE tests SKIP;
   `NAGARE_DIR=<nagare checkout>` for the Nagare integration test)
 - Run: `python3 -m soundboard` · Packages: `packaging/build.sh` then `packaging/test.sh` (podman)
-- Windows/macOS: only CI can run them (`.github/workflows/tests.yml` native jobs,
-  `tests/test_native_backends.py`; installers: `desktop.yml`, `packaging/desktop/README.md`)
+- Windows/macOS: only CI can run them (`.github/workflows/tests.yml` native jobs, macOS arm64
+  weekly in `macos-arm64.yml`, `tests/test_native_backends.py`; installers: `desktop.yml`,
+  `packaging/desktop/README.md`)
 
 ## Where
 - Current plan and status: docs/PLAN.md (read only the current step) · Architecture: docs/ARCHITECTURE.md

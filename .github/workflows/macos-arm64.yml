@@ -1,0 +1,59 @@
+# The native-backend tests of tests.yml on macOS arm64 (Apple silicon), weekly and on demand.
+# They are not in tests.yml because GitHub often has no macOS arm64 runner free and cancels the job
+# before it starts, which fails the whole run (continue-on-error does not cover that). When this
+# run is cancelled that way, re-run it: Actions -> macOS arm64 tests -> Re-run jobs.
+# Keep the steps in sync with the "native" job of tests.yml.
+name: macOS arm64 tests
+
+on:
+  schedule:
+    - cron: "17 6 * * 1"   # Mondays, after nagare.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  PYTHONUNBUFFERED: "1"
+  PIP_DISABLE_PIP_VERSION_CHECK: "1"
+  PYTHONUTF8: "1"
+
+jobs:
+  native:
+    name: macOS arm64
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - run: python -m pip install "PySide6==6.12.0"
+      - name: Cache ffmpeg downloads
+        uses: actions/cache@v6
+        with:
+          path: build/desktop/cache
+          key: ffmpeg-macos-arm64-${{ hashFiles('packaging/desktop/fetch_ffmpeg.py') }}
+      # The same pinned static build the installers ship; on PATH for the tests' sample sounds.
+      - name: ffmpeg
+        shell: bash
+        run: |
+          python packaging/desktop/fetch_ffmpeg.py --target "macos-arm64" --dest "$RUNNER_TEMP/ffmpeg"
+          echo "$RUNNER_TEMP/ffmpeg" >> "$GITHUB_PATH"
+          exe="$RUNNER_TEMP/ffmpeg/ffmpeg"
+          echo "SOUNDBOARD_FFMPEG=$exe" >> "$GITHUB_ENV"
+      - name: Tests
+        working-directory: tests
+        shell: bash
+        run: |
+          rc=0
+          for t in test_config_hotkeys test_i18n test_hotkeys_native test_native_backends; do
+            echo "::group::$t"
+            code=0
+            python "$t.py" || code=$?   # macOS has no timeout(1): the job's timeout-minutes bounds it
+            echo "::endgroup::"
+            if [ $code -ne 0 ]; then echo "::error::$t failed (exit $code)"; rc=1; fi
+          done
+          exit $rc

@@ -524,7 +524,9 @@ specified in [IMPORT_PROTOCOL.md](IMPORT_PROTOCOL.md); this section covers the i
 `tests/run_all.sh` runs every script in `tests/`. On GitHub, `.github/workflows/tests.yml` runs
 the tests that need no PipeWire or KDE on Ubuntu (offscreen, under `dbus-run-session`), and on
 Windows and macOS the portable tests plus `test_native_backends.py`, which exercises the real
-system backends there (it skips on Linux). `nagare.yml` runs the Nagare integration test and
+system backends there (it skips on Linux). Windows x64 and macOS x86_64 run on every push;
+macOS arm64 runs weekly and on demand in `macos-arm64.yml`, because GitHub often has no arm64
+runner free and cancels the job, failing the run. `nagare.yml` runs the Nagare integration test and
 `desktop.yml` builds and tests the installers. Each script prints `PASS`/`FAIL` lines and an
 `N/M passed` summary.
 
