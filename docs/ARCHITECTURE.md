@@ -293,8 +293,14 @@ plug-in on macOS). PoundSad installs none. Instead:
   copy stops; it never falls back to another output (that would be the user's speakers).
 - **Passthrough** (`Settings.mic_passthrough`): the real microphone is copied into the same cable
   by `_Passthrough`, a `QAudioSource` → `QAudioSink` pump in its own `QThread` (20 ms capture
-  buffer, 80 ms playback buffer, the oldest audio dropped beyond that), so apps that record from
-  the cable hear the voice and the sounds together. Mono and stereo are converted with `array`
+  buffer, 80 ms playback buffer; when the cable doesn't drain, new audio is dropped rather than
+  queued, so the delay never grows), so apps that record from the cable hear the voice and the
+  sounds together. A stream that dies without the device list changing (stream error, or no
+  audio from the microphone for 3 s: driver reset, sleep/resume, exclusive mode) is restarted,
+  as is a failed start: after 2 s, doubling up to 60 s while it keeps failing (a run of 30 s
+  resets the delay; settings changes don't skip it, a new microphone or cable choice does). The
+  error is shown once per episode. Every start has a generation number, so the reports of a
+  replaced run are ignored. Mono and stereo are converted with `array`
   slicing. The cables' recording sides are never offered as the microphone (feedback). On
   macOS the microphone permission is requested once (`QMicrophonePermission`; the bundle
   declares `NSMicrophoneUsageDescription`), and a refusal is reported instead of recording
@@ -311,6 +317,9 @@ action ids and engine calls) and syncs the Library through a `_Backend`:
 - **Windows:** `RegisterHotKey` (with `MOD_NOREPEAT`) on a dedicated thread with its own message
   loop, because a hotkey belongs to the thread that registered it. The GUI thread sends commands
   and waits at most 1 s for each; a registration that completes after the timeout is undone.
+  A timeout is not a verdict on the key: the key is shown as failed and retried by a timer (2 s,
+  doubling up to 60 s). To keep the GUI from blocking again, the rest of that sync doesn't call
+  the thread, and Library changes don't re-send those keys while the retry is pending.
   Error 1409 means the key is taken by another app. Characters go through `VkKeyScanW` (layout
   aware).
 - **macOS:** Carbon `RegisterEventHotKey` and an application event handler, delivered by Qt's

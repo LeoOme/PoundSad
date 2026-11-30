@@ -50,6 +50,8 @@ from .platform_support import IS_MACOS, IS_WINDOWS
 STOP_ALL = "stop_all"
 CAPTURE_TIMEOUT_MS = 15_000      # safety net: same as the KDE controller
 CALL_TIMEOUT_S = 1.0             # Windows: max wait for the hotkey thread (never block the GUI long)
+RETRY_MIN_MS = 2_000             # the OS didn't answer (ERR_TIMEOUT): retry the sync later
+RETRY_MAX_MS = 60_000
 
 # Slot = OS hotkey id. Windows accepts 0x0000-0xBFFF for applications; the last one is kept for
 # the temporary registrations of system_conflict() (and of the macOS exclusivity test).
@@ -908,6 +910,7 @@ class NativeHotkeyController(QObject):
         self._slot_action: dict[int, str] = {}
         self._failed: dict[str, str] = {}                  # action -> translated reason
         self._failed_key: dict[str, str] = {}              # action -> hotkey that failed
+        self._timed_out: dict[str, str] = {}               # action -> hotkey that timed out
         self._next_slot = 1
         self.last_dispatch: tuple[str, float] | None = None   # (action, perf_counter) for tests
 
@@ -915,6 +918,15 @@ class NativeHotkeyController(QObject):
         self._sync_timer.setSingleShot(True)
         self._sync_timer.setInterval(0)
         self._sync_timer.timeout.connect(self._sync)
+
+        # ERR_TIMEOUT is not a verdict on the key: it is retried with a growing delay, like the
+        # KDE controller does when kglobalaccel hangs. Each timeout blocked the GUI for up to
+        # CALL_TIMEOUT_S, so keys that timed out are left to the retry timer (not re-sent on every
+        # Library change), and after one timeout the rest of that sync doesn't call the OS.
+        self._retry_ms = RETRY_MIN_MS
+        self._retry_timer = QTimer(self)
+        self._retry_timer.setSingleShot(True)
+        self._retry_timer.timeout.connect(self._sync)
 
         self._capture_timer = QTimer(self)
         self._capture_timer.setSingleShot(True)
@@ -1011,6 +1023,8 @@ class NativeHotkeyController(QObject):
         if self._shut_down or not self.is_available():
             return
         self._failed_key.clear()
+        self._timed_out.clear()
+        self._retry_timer.stop()                 # an explicit request: try now
         self._sync()
 
     def shutdown(self) -> None:
@@ -1021,6 +1035,7 @@ class NativeHotkeyController(QObject):
         self._capturing = False
         self._shut_down = True
         self._sync_timer.stop()
+        self._retry_timer.stop()
         try:
             self._library.sounds_changed.disconnect(self._schedule_sync)
             self._library.settings_changed.disconnect(self._schedule_sync)
@@ -1100,15 +1115,18 @@ class NativeHotkeyController(QObject):
         want = self._desired()
         before_failed = dict(self._failed)
         new_errors: list[str] = []
+        transient = False
 
         if not enabled:
             # Off: nothing is registered, so nothing has failed; turning on retries everything.
             self._failed.clear()
             self._failed_key.clear()
+            self._timed_out.clear()
         for action in list(self._failed):
             if action not in want:
                 del self._failed[action]
                 self._failed_key.pop(action, None)
+                self._timed_out.pop(action, None)
 
         # 1) release first (a key may move between our actions)
         for action, (hk, _slot) in list(self._applied.items()):
@@ -1116,28 +1134,56 @@ class NativeHotkeyController(QObject):
                 self._release(action)
 
         # 2) bind
+        retry_pending = self._retry_timer.isActive()   # False when the retry timer runs this sync
+        stalled = False
         if active:
             for action, (hk, label) in want.items():
                 if action in self._applied:
                     continue
                 if self._failed_key.get(action) == hk:
                     continue                     # already failed with this key: retry on resync()
+                if retry_pending and self._timed_out.get(action) == hk:
+                    transient = True             # left to the retry timer
+                    continue
                 self._failed.pop(action, None)
                 self._failed_key.pop(action, None)
-                reason = self._bind(action, hk)
+                self._timed_out.pop(action, None)
+                if stalled:                      # the OS isn't answering: don't wait again
+                    reason, retry = _reason_text(ERR_TIMEOUT), True
+                else:
+                    reason, retry = self._bind(action, hk)
+                    stalled = retry
                 if reason is None:
                     continue
                 self._failed[action] = reason
-                self._failed_key[action] = hk
+                if retry:
+                    transient = True             # no verdict on the key: _failed_key stays unset
+                    self._timed_out[action] = hk
+                else:
+                    self._failed_key[action] = hk
                 if before_failed.get(action) != reason:
                     new_errors.append(tr("Shortcut {key} for «{name}» not activated: {reason}",
                                          key=hk, name=label,
                                          reason=reason[0].lower() + reason[1:]))
 
+        if transient:
+            self._schedule_retry()
+        else:
+            self._retry_timer.stop()
+            self._retry_ms = RETRY_MIN_MS
+
         if self._failed != before_failed:
             self.status_changed.emit()
         for msg in new_errors:
             self.error.emit(msg)
+
+    def _schedule_retry(self) -> None:
+        if self._shut_down or self._retry_timer.isActive():
+            return
+        print(f"soundboard: global shortcuts: the system did not answer, retrying in "
+              f"{self._retry_ms / 1000:g} s")
+        self._retry_timer.start(self._retry_ms)
+        self._retry_ms = min(self._retry_ms * 2, RETRY_MAX_MS)
 
     def _alloc_slot(self) -> int:
         """Next free slot, counting up (a late press for a just-released slot can't hit the new
@@ -1149,11 +1195,12 @@ class NativeHotkeyController(QObject):
                 return slot
         raise RuntimeError("no free hotkey slot")
 
-    def _bind(self, action: str, hotkey: str) -> str | None:
-        """Register one key; None on success, else the translated reason."""
+    def _bind(self, action: str, hotkey: str) -> tuple[str | None, bool]:
+        """Register one key: (None, False) on success, else (translated reason, transient).
+        Transient (the OS didn't answer in time) says nothing about the key."""
         combo = split_hotkey(hotkey)
         if combo is None:
-            return tr("Invalid shortcut")
+            return tr("Invalid shortcut"), False
         slot = self._alloc_slot()
         try:
             err = self._backend.register(slot, combo[0], combo[1])
@@ -1163,8 +1210,8 @@ class NativeHotkeyController(QObject):
         if err is None:
             self._applied[action] = (hotkey, slot)
             self._slot_action[slot] = action
-            return None
-        return _reason_text(err)
+            return None, False
+        return _reason_text(err), err == ERR_TIMEOUT
 
     def _release(self, action: str) -> None:
         entry = self._applied.pop(action, None)

@@ -29,13 +29,16 @@ The class has the public surface of ``PipeWireRouter`` that the app and the UI u
 """
 from __future__ import annotations
 
+import re
 import sys
+import time
 import traceback
 from array import array
 from dataclasses import dataclass
 
 from PySide6.QtCore import QCoreApplication, QObject, QThread, QTimer, Signal, Slot
-from PySide6.QtMultimedia import QAudioDevice, QAudioFormat, QAudioSink, QAudioSource, QMediaDevices
+from PySide6.QtMultimedia import (QAudioDevice, QAudioFormat, QAudioSink, QAudioSource, QMediaDevices,
+                                  QtAudio)
 
 from .i18n import tr
 
@@ -59,10 +62,18 @@ CABLE_RECORDING_SIDES = ("cable output", "vb-cable", "blackhole", "voicemeeter o
 
 PASSTHROUGH_RATE = 48000
 SOURCE_BUFFER_MS = 20      # small capture chunks: the delay added to the voice stays low
-SINK_BUFFER_MS = 80        # playback side: enough not to underrun when the GUI is busy
-MAX_QUEUE_MS = 120         # beyond this, the oldest audio is dropped (latency must not grow)
+SINK_BUFFER_MS = 80        # playback side: enough not to underrun when the GUI is busy;
+                           # when the cable doesn't drain, new audio is dropped (no queue)
 RECONCILE_DELAY_MS = 150
-RESTART_DELAY_MS = 2000    # passthrough failed: retry once after this long
+RETRY_MIN_MS = 2_000       # passthrough failed or died: retry after this long, doubling...
+RETRY_MAX_MS = 60_000      # ...up to this
+STABLE_S = 30.0            # a run that lasted this long resets the retry delay
+STALL_S = 3.0              # no audio from the microphone for this long: the stream is dead
+_STREAM_ERRORS = (QtAudio.Error.OpenError, QtAudio.Error.IOError, QtAudio.Error.FatalError)
+
+# (QThread, worker) pairs that did not stop at shutdown: Qt aborts the process if a running
+# QThread is destroyed, so they stay referenced here until the process exits (as in audio_engine).
+_STUCK_THREADS: list = []
 
 
 @dataclass
@@ -97,10 +108,15 @@ def is_cable_recording_side(description: str) -> bool:
 def recording_side_name(description: str) -> str:
     """What the user selects as the microphone in Discord/OBS for this cable output."""
     d = (description or "").lower()
-    if "cable input" in d:
-        return description.replace("CABLE Input", "CABLE Output").replace("cable input", "CABLE Output")
     if "voicemeeter" in d:
         return "Voicemeeter Out B1"
+    if "cable" in d or "vb-audio" in d:
+        # VB-Audio names both sides alike: "CABLE Input" / "CABLE Output", "CABLE-A Input",
+        # "Hi-Fi Cable Input" (any case). The first word "input" becomes "output", same case.
+        def flip(m: re.Match) -> str:
+            w = m.group(0)
+            return "OUTPUT" if w.isupper() else "Output" if w[0].isupper() else "output"
+        return re.sub(r"\binput\b", flip, description, count=1, flags=re.IGNORECASE)
     return description   # BlackHole, Loopback, VB-Cable (macOS): same name on both sides
 
 
@@ -194,8 +210,10 @@ class _Passthrough(QObject):
     """Lives in its own QThread: copies a microphone (QAudioSource, push mode) into the cable
     (QAudioSink, push mode). A stalled GUI thread can't make the voice stutter."""
 
-    failed = Signal(str)
-    running = Signal(bool)
+    # Both carry the generation of the start() they belong to: the router ignores reports of a
+    # run it has already replaced or stopped.
+    failed = Signal(int, str)
+    running = Signal(int, bool)
 
     def __init__(self):
         super().__init__()
@@ -204,15 +222,19 @@ class _Passthrough(QObject):
         self._in_io = None
         self._out_io = None
         self._conv = None
+        self._gen = 0
+        self._last_data = 0.0
+        self._watchdog: QTimer | None = None
 
-    @Slot(object, object)
-    def start(self, inp, out) -> None:
+    @Slot(int, object, object)
+    def start(self, gen: int, inp, out) -> None:
         self.stop()
+        self._gen = gen
         try:
             formats = _choose_formats(inp, out)
             if formats is None:
-                self.failed.emit(tr("The microphone and the virtual cable have no audio format in "
-                                    "common ({rate} Hz)", rate=PASSTHROUGH_RATE))
+                self.failed.emit(gen, tr("The microphone and the virtual cable have no audio format "
+                                         "in common ({rate} Hz)", rate=PASSTHROUGH_RATE))
                 return
             in_fmt, out_fmt = formats
             self._conv = (_TYPECODES[in_fmt.sampleFormat()], in_fmt.channelCount(), out_fmt.channelCount())
@@ -225,11 +247,42 @@ class _Passthrough(QObject):
             if self._out_io is None or self._in_io is None:
                 raise RuntimeError("audio device could not be opened")
             self._in_io.readyRead.connect(self._pump)
-            self.running.emit(True)
+            # A stream can die without the device list changing (driver or audio service reset,
+            # sleep/resume, format changed in the system settings, exclusive mode taken): watch
+            # the streams' errors, and that the microphone keeps delivering audio.
+            self._sink.stateChanged.connect(self._check_streams)
+            self._src.stateChanged.connect(self._check_streams)
+            self._last_data = time.monotonic()
+            if self._watchdog is None:
+                self._watchdog = QTimer(self)
+                self._watchdog.setInterval(1000)
+                self._watchdog.timeout.connect(self._check_stall)
+            self._watchdog.start()
+            self.running.emit(gen, True)
         except Exception as exc:
             traceback.print_exc()
             self.stop()
-            self.failed.emit(tr("Couldn't open the microphone for the virtual cable: {error}", error=exc))
+            self.failed.emit(gen, tr("Couldn't open the microphone for the virtual cable: {error}",
+                                     error=exc))
+
+    def _fail(self, why: str) -> None:
+        gen = self._gen
+        print(f"soundboard: passthrough stopped: {why}", file=sys.stderr)
+        self.stop()
+        self.failed.emit(gen, tr("The microphone or the virtual cable stopped working"))
+
+    def _check_streams(self, *_args) -> None:
+        for obj, name in ((self._src, "microphone"), (self._sink, "virtual cable")):
+            if obj is None:
+                return   # stopped by us
+            err = obj.error()
+            if err in _STREAM_ERRORS or obj.state() == QtAudio.State.StoppedState:
+                self._fail(f"{name}: {obj.state().name}, {err.name}")
+                return
+
+    def _check_stall(self) -> None:
+        if self._src is not None and time.monotonic() - self._last_data > STALL_S:
+            self._fail(f"no audio from the microphone for {STALL_S:g} s")
 
     def _pump(self) -> None:
         if self._in_io is None or self._out_io is None or self._sink is None:
@@ -237,6 +290,7 @@ class _Passthrough(QObject):
         data = bytes(self._in_io.readAll())
         if not data:
             return
+        self._last_data = time.monotonic()
         typecode, in_ch, out_ch = self._conv
         data = convert_channels(data, typecode, in_ch, out_ch)
         free = self._sink.bytesFree()
@@ -250,17 +304,28 @@ class _Passthrough(QObject):
 
     @Slot()
     def stop(self) -> None:
-        was = self._src is not None or self._sink is not None
-        for obj in (self._src, self._sink):
+        if self._watchdog is not None:
+            self._watchdog.stop()
+        src, sink = self._src, self._sink
+        # cleared first: the stateChanged that obj.stop() emits must not look like a failure
+        self._src = self._sink = self._in_io = self._out_io = None
+        for obj in (src, sink):
             if obj is not None:
                 try:
                     obj.stop()
                     obj.deleteLater()
                 except Exception:
                     pass
-        self._src = self._sink = self._in_io = self._out_io = None
-        if was:
-            self.running.emit(False)
+        if src is not None or sink is not None:
+            self.running.emit(self._gen, False)
+
+    @Slot()
+    def shutdown(self) -> None:
+        """Last command: stop, then end the thread from inside (after the queued commands)."""
+        try:
+            self.stop()
+        finally:
+            QThread.currentThread().quit()
 
 
 # ============================================================================ router
@@ -273,8 +338,9 @@ class DeviceRouter(QObject):
     device_changed = Signal(object)    # str | None: output device id for the mic copy
     passthrough_changed = Signal()     # passthrough running / failed state changed
     error = Signal(str)                # translated
-    _cmd_start = Signal(object, object)
+    _cmd_start = Signal(int, object, object)
     _cmd_stop = Signal()
+    _cmd_shutdown = Signal()
 
     def __init__(self, library, parent=None, *, devices=None, start_thread: bool = True):
         """``devices``/``start_thread``: test hooks (fake enumeration, no passthrough thread)."""
@@ -290,7 +356,11 @@ class DeviceRouter(QObject):
         self._pt_wanted: tuple[str, str] | None = None   # (input id, output id) being played
         self._pt_running = False
         self._pt_error: str | None = None
-        self._pt_retry_used = False
+        self._pt_gen = 0                 # generation of the current start (stale reports ignored)
+        self._pt_failures = 0            # consecutive failures: the retry delay doubles
+        self._pt_started_at = 0.0        # monotonic time the current run started
+        self._pt_last_target: tuple[str, str] | None = None   # last target started
+        self._pt_notified = False        # the failure toast was shown for this target
         self._permission_asked = False
 
         self._timer = QTimer(self)
@@ -299,7 +369,6 @@ class DeviceRouter(QObject):
         self._timer.timeout.connect(self._reconcile)
         self._retry = QTimer(self)
         self._retry.setSingleShot(True)
-        self._retry.setInterval(RESTART_DELAY_MS)
         self._retry.timeout.connect(self._retry_passthrough)
 
         self._thread: QThread | None = None
@@ -311,6 +380,7 @@ class DeviceRouter(QObject):
             self._worker.moveToThread(self._thread)
             self._cmd_start.connect(self._worker.start)
             self._cmd_stop.connect(self._worker.stop)
+            self._cmd_shutdown.connect(self._worker.shutdown)
             self._worker.failed.connect(self._on_pt_failed)
             self._worker.running.connect(self._on_pt_running)
             self._thread.start(QThread.Priority.TimeCriticalPriority)
@@ -340,10 +410,18 @@ class DeviceRouter(QObject):
         self._timer.stop()
         self._retry.stop()
         self._stop_passthrough()
-        if self._thread is not None:
-            self._thread.quit()
-            self._thread.wait(2000)
-            self._thread = None
+        thread, self._thread = self._thread, None
+        if thread is not None:
+            self._cmd_shutdown.emit()            # queued after the stop: the worker quits itself
+            if not thread.wait(2000):
+                thread.quit()
+                if not thread.wait(1000):
+                    # Destroying a running QThread aborts the process: keep it (and its worker)
+                    # alive until exit, with a Qt parent (PySide deletes parentless ones at exit).
+                    _STUCK_THREADS.append((thread, self._worker))
+                    thread.setParent(thread.thread())
+                    print("soundboard: passthrough thread did not stop; left running until exit",
+                          file=sys.stderr)
 
     def is_sink_ready(self) -> bool:
         return self._device is not None
@@ -415,7 +493,8 @@ class DeviceRouter(QObject):
             if device != self._device:
                 self._device = device
                 self._pt_error = None
-                self._pt_retry_used = False
+                self._pt_failures = 0
+                self._pt_notified = False
                 self.device_changed.emit(device)
                 self.sink_ready_changed.emit(device is not None)
             self._sync_passthrough()
@@ -432,6 +511,12 @@ class DeviceRouter(QObject):
 
     def _sync_passthrough(self) -> None:
         target = self._passthrough_target()
+        if self._retry.isActive():
+            if target == self._pt_last_target:
+                return                           # it failed: the retry timer restarts it (backoff)
+            self._retry.stop()                   # the user chose something else, or off: act now
+        if target is None:
+            self._pt_last_target = None          # off ends the episode
         if target == self._pt_wanted:
             return
         self._stop_passthrough()
@@ -442,7 +527,12 @@ class DeviceRouter(QObject):
         self._start_passthrough(target)
 
     def _start_passthrough(self, target: tuple[str, str]) -> None:
+        if target != self._pt_last_target:       # a new choice: fresh backoff, a new toast
+            self._pt_last_target = target
+            self._pt_failures = 0
+            self._pt_notified = False
         if self._worker is None:
+            self._pt_gen += 1
             self._pt_wanted = target   # test mode: record the intent only
             self.passthrough_changed.emit()
             return
@@ -450,17 +540,19 @@ class DeviceRouter(QObject):
         out = self._devices.qt_output(target[1])
         if inp is None or out is None:
             return
+        self._pt_gen += 1
         self._pt_wanted = target
-        self._cmd_start.emit(inp, out)
+        self._cmd_start.emit(self._pt_gen, inp, out)
 
     def _stop_passthrough(self) -> None:
         if self._pt_wanted is None:
             return
         self._pt_wanted = None
+        self._pt_gen += 1                        # what the stopped run still reports is stale
+        self._pt_running = False
         if self._worker is not None:
             self._cmd_stop.emit()
-        else:
-            self.passthrough_changed.emit()
+        self.passthrough_changed.emit()
 
     def _microphone_allowed(self) -> bool:
         """macOS asks the user once (Info.plist NSMicrophoneUsageDescription); a refusal is
@@ -506,20 +598,35 @@ class DeviceRouter(QObject):
             if first:
                 self.error.emit(message)
 
-    def _on_pt_failed(self, message: str) -> None:
-        self._pt_wanted = None
+    def _on_pt_failed(self, gen: int, message: str) -> None:
+        if gen != self._pt_gen or self._shut:
+            return                               # a run already replaced or stopped
+        self._pt_wanted = None                   # the retry timer starts it again
         self._pt_running = False
-        self._set_pt_error(message)
-        if not self._pt_retry_used and not self._shut:
-            self._pt_retry_used = True   # a device that was just plugged in may need a moment
-            self._retry.start()
+        # Retry every time (a device just plugged in may need a moment; a stream that died on
+        # sleep/resume or a driver reset comes back), waiting longer after each failure in a row.
+        # The toast is shown once per episode: again only after a stable run or a new choice.
+        if self._pt_started_at and time.monotonic() - self._pt_started_at >= STABLE_S:
+            self._pt_failures = 0
+            self._pt_notified = False
+        self._pt_started_at = 0.0
+        self._pt_error = message
+        self.passthrough_changed.emit()
+        if not self._pt_notified:
+            self._pt_notified = True
+            self.error.emit(message)
+        self._retry.start(min(RETRY_MIN_MS * 2 ** self._pt_failures, RETRY_MAX_MS))
+        self._pt_failures = min(self._pt_failures + 1, 10)
 
     def _retry_passthrough(self) -> None:
         if not self._shut:
             self._sync_passthrough()
 
-    def _on_pt_running(self, on: bool) -> None:
+    def _on_pt_running(self, gen: int, on: bool) -> None:
+        if gen != self._pt_gen:
+            return
         self._pt_running = bool(on)
         if on:
             self._pt_error = None
+            self._pt_started_at = time.monotonic()
         self.passthrough_changed.emit()

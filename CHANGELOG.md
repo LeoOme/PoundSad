@@ -13,14 +13,18 @@ and versions follow [Semantic Versioning](https://semver.org/).
   - Microphone: the sounds go into a virtual audio cable that the user installs (VB-CABLE,
     Voicemeeter, BlackHole, Loopback; found automatically), and the real microphone can be mixed
     into the cable (*Your voice*). Windows and macOS have no equivalent of PipeWire's links.
+    If the microphone or the cable stops working (sleep and resume, a driver reset, another app
+    taking the device), the voice is restarted by itself, and the error is shown once.
   - Global shortcuts with the system API (`RegisterHotKey`, Carbon hot keys); a key held by
-    another app is reported, never taken.
+    another app is reported, never taken. A key the system didn't register in time is retried by
+    itself.
   - Start at login (`Run` registry value, LaunchAgent), `soundpad://` links, files dropped on the
     Dock icon, the import socket for Nagare (a per-user named pipe on Windows).
   - Pitch and speed use `asetrate`+`atempo` there: the bundled ffmpeg builds have no rubberband.
 - `--quit` asks a running PoundSad to quit normally (the Windows installer uses it).
-- CI: the test suite on Ubuntu, plus the real system backends on Windows and macOS
-  (`.github/workflows/tests.yml`); installers built and tested on every `v*` tag
+- CI: the test suite on Ubuntu, plus the real system backends on Windows and macOS Intel
+  (`.github/workflows/tests.yml`) and, weekly, on macOS Apple silicon
+  (`.github/workflows/macos-arm64.yml`); installers built and tested on every `v*` tag
   (`.github/workflows/desktop.yml`); Dependabot for the workflows' actions.
 
 ## [0.3.0] — 2026-11-30

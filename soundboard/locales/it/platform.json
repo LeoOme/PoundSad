@@ -26,5 +26,6 @@
   "Your voice is not mixed in (“Your voice”: off).": "La tua voce non viene mescolata («La tua voce»: disattivata).",
   "Your voice isn't mixed": "La tua voce non viene mescolata",
   "This system doesn't allow global shortcuts.": "Questo sistema non permette le scorciatoie globali.",
-  "They also work when the soundboard is not in the foreground (for example in a game).": "Funzionano anche quando la soundboard non è in primo piano (ad esempio in gioco)."
+  "They also work when the soundboard is not in the foreground (for example in a game).": "Funzionano anche quando la soundboard non è in primo piano (ad esempio in gioco).",
+  "The microphone or the virtual cable stopped working": "Il microfono o il cavo virtuale ha smesso di funzionare"
 }

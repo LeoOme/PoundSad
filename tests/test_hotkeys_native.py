@@ -68,6 +68,8 @@ class FakeBackend(_Backend):
         self.keys: dict[int, tuple[int, int]] = {}
         self.taken: set[tuple[int, int]] = set()
         self.unsupported: set[tuple[int, int]] = set()
+        self.timeouts = 0                # next N register() calls: the OS doesn't answer
+        self.unavailable = False         # register() answers "backend gone"
         self.calls: list[tuple] = []
         self.probes: list[tuple[int, int]] = []
         self.started = 0
@@ -79,6 +81,11 @@ class FakeBackend(_Backend):
 
     def register(self, slot, key, mods):
         self.calls.append(("register", slot, key, mods))
+        if self.timeouts:
+            self.timeouts -= 1
+            return hn.ERR_TIMEOUT
+        if self.unavailable:
+            return hn.ERR_UNAVAILABLE
         if (key, mods) in self.unsupported:
             return ERR_UNSUPPORTED
         if (key, mods) in self.taken or (key, mods) in self.keys.values() or slot in self.keys:
@@ -384,6 +391,62 @@ pump(0.05)
 check("enabled: failure detected again", set(ctrl.failed_bindings()) == {"stop_all"})
 fb.taken.clear()
 ctrl.resync()
+
+# transient failure (the OS didn't answer): reported, then retried by itself (no resync())
+errors.clear()
+ctrl._retry_ms = 100
+fb.timeouts = 2
+lib.update_settings(hotkey_stop_all="Ctrl+F6")
+pump(0.05)
+check("timeout: reported as failed, a retry is scheduled",
+      ctrl.failed_bindings().get("stop_all") == "Il sistema non ha risposto"
+      and ctrl._retry_timer.isActive() and len(errors) == 1, str(ctrl.failed_bindings()))
+check("timeout: the key is not marked as refused", "stop_all" not in ctrl._failed_key)
+wait_for(lambda: "stop_all" not in ctrl.failed_bindings(), 3)
+check("timeout: the retry registers it, without resync() and without a second error",
+      "stop_all" not in ctrl.failed_bindings() and C("Ctrl+F6") in fb.held() and len(errors) == 1,
+      str(ctrl.failed_bindings()))
+check("timeout: backoff reset after a clean sync",
+      not ctrl._retry_timer.isActive() and ctrl._retry_ms == hn.RETRY_MIN_MS)
+lib.update_settings(hotkey_stop_all="Ctrl+F9")
+pump(0.05)
+
+# several keys time out: one blocking call per sync, and none while the retry is pending
+errors.clear()
+ctrl._retry_ms = 60_000
+fb.timeouts = 100                                    # the hotkey thread hangs
+n0 = fb.registers()
+lib.update_sound(ids[0], hotkey_stop="Ctrl+F2")
+lib.update_sound(ids[1], hotkey_stop="Ctrl+F3")
+pump(0.05)
+timed = {a for a, r in ctrl.failed_bindings().items() if r == "Il sistema non ha risposto"}
+check("hung OS: one call in the sync, both keys reported as not answered",
+      fb.registers() == n0 + 1 and {f"stop/{ids[0]}", f"stop/{ids[1]}"} <= timed, str(timed))
+n1 = fb.registers()
+lib.update_settings(mic_volume=0.5)                  # e.g. dragging a volume slider
+pump(0.05)
+check("hung OS: a Library change doesn't call it again while the retry is pending",
+      fb.registers() == n1 and timed <= set(ctrl.failed_bindings()))
+fb.timeouts = 0
+ctrl.resync()
+check("resync: tries now, keys registered", not ctrl.failed_bindings()
+      and {C("Ctrl+F2"), C("Ctrl+F3")} <= fb.held() and not ctrl._retry_timer.isActive(),
+      str(ctrl.failed_bindings()))
+lib.update_sound(ids[0], hotkey_stop="")
+lib.update_sound(ids[1], hotkey_stop="")
+pump(0.05)
+
+# backend gone: a verdict, not retried forever
+fb.unavailable = True
+lib.update_settings(hotkey_stop_all="Ctrl+F6")
+pump(0.05)
+check("unavailable: failed, no retry scheduled",
+      "stop_all" in ctrl.failed_bindings() and not ctrl._retry_timer.isActive()
+      and ctrl._failed_key.get("stop_all") == "Ctrl+F6")
+fb.unavailable = False
+lib.update_settings(hotkey_stop_all="Ctrl+F9")
+pump(0.05)
+ctrl._retry_ms = hn.RETRY_MIN_MS
 
 # system_conflict / binding_problem
 fb.taken.add(C("Ctrl+Alt+F11"))

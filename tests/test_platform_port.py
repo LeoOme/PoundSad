@@ -88,6 +88,14 @@ check("cable_rank: VB-CABLE best, speakers none",
 check("recording side of VB-CABLE is CABLE Output",
       dr.recording_side_name("CABLE Input (VB-Audio Virtual Cable)") == "CABLE Output (VB-Audio Virtual Cable)")
 check("recording side of BlackHole is itself", dr.recording_side_name("BlackHole 2ch") == "BlackHole 2ch")
+check("recording side: any case, Hi-Fi Cable and CABLE-A..D",
+      dr.recording_side_name("cable input (VB-Audio Virtual Cable)") == "cable output (VB-Audio Virtual Cable)"
+      and dr.recording_side_name("Hi-Fi Cable Input (VB-Audio Hi-Fi Cable)")
+      == "Hi-Fi Cable Output (VB-Audio Hi-Fi Cable)"
+      and dr.recording_side_name("CABLE-A Input (VB-Audio Cable A)") == "CABLE-A Output (VB-Audio Cable A)"
+      and dr.recording_side_name("CABLE INPUT") == "CABLE OUTPUT"
+      and dr.recording_side_name("Voicemeeter Input (VB-Audio Voicemeeter VAIO)") == "Voicemeeter Out B1"
+      and dr.recording_side_name("VB-Cable") == "VB-Cable")
 check("convert_channels mono->stereo duplicates samples",
       dr.convert_channels(bytes([1, 0, 2, 0]), "h", 1, 2) == bytes([1, 0, 1, 0, 2, 0, 2, 0]))
 check("convert_channels stereo->mono keeps the left channel",
@@ -160,6 +168,138 @@ devs.changed()
 pump(0.3)
 check("no cable at all: no device, passthrough stopped",
       router.device_id() is None and router._pt_wanted is None)
+
+# passthrough: reports of a replaced run are ignored (a late failure must not leave the mic on)
+devs3 = FakeDevices()
+lib3 = build_library(os.path.join(TMP, "pt"), 1)
+router3 = DeviceRouter(lib3, devices=devs3, start_thread=False)
+router3.start()
+lib3.update_settings(mic_enabled=True, mic_passthrough="mic")
+pump(0.3)
+gen1 = router3._pt_gen
+devs3.ins.append(MicSource("mic2", "Headset (USB)", False))
+devs3.changed()
+lib3.update_settings(mic_passthrough="mic2")     # changed while the first start is in flight
+pump(0.3)
+check("passthrough: new start, new generation",
+      router3._pt_wanted == ("mic2", "cable") and router3._pt_gen > gen1, str(router3._pt_wanted))
+router3._on_pt_failed(gen1, "late failure of the first start")
+router3._on_pt_running(router3._pt_gen, True)
+check("passthrough: a stale failure is ignored",
+      router3._pt_wanted == ("mic2", "cable") and router3.passthrough_state() == (True, None)
+      and not router3._retry.isActive(), str(router3.passthrough_state()))
+router3._on_pt_running(gen1, False)
+check("passthrough: a stale 'stopped' is ignored", router3.passthrough_state()[0] is True)
+lib3.update_settings(mic_passthrough=None)       # "don't mix my microphone"
+pump(0.3)
+check("passthrough: turning it off stops it", router3._pt_wanted is None
+      and router3.passthrough_state() == (False, None))
+
+# passthrough: a run that dies is retried every time, with a growing delay
+lib3.update_settings(mic_passthrough="mic")
+pump(0.3)
+router3._on_pt_running(router3._pt_gen, True)
+delays = []
+for _ in range(3):
+    router3._on_pt_failed(router3._pt_gen, "stream died")
+    delays.append(router3._retry.interval())
+    check_running = router3.passthrough_state()
+    router3._retry.stop()
+    router3._retry_passthrough()                 # what the timer does
+check("passthrough: retried after each failure, 2 s doubling",
+      delays == [2000, 4000, 8000] and router3._pt_wanted == ("mic", "cable"), str(delays))
+check("passthrough: the error is shown while it is down", check_running[0] is False
+      and check_running[1] == "stream died", str(check_running))
+router3._on_pt_running(router3._pt_gen, True)
+router3._pt_started_at -= dr.STABLE_S              # it then ran for a while
+router3._on_pt_failed(router3._pt_gen, "stream died")
+check("passthrough: a long run resets the delay", router3._retry.interval() == 2000,
+      str(router3._retry.interval()))
+for _ in range(12):
+    router3._on_pt_failed(router3._pt_gen, "stream died")
+    router3._retry.stop()
+    router3._retry_passthrough()
+router3._on_pt_failed(router3._pt_gen, "stream died")
+check("passthrough: delay capped at 60 s", router3._retry.interval() == dr.RETRY_MAX_MS)
+
+# toasts: once per episode, not once per retry; the backoff isn't skipped by unrelated changes
+toasts = []
+router3.error.connect(toasts.append)
+lib3.update_settings(mic_passthrough=None)
+pump(0.3)
+lib3.update_settings(mic_passthrough="mic")         # a new episode
+pump(0.3)
+for _ in range(4):
+    router3._on_pt_running(router3._pt_gen, True)    # opens, then dies again
+    router3._on_pt_failed(router3._pt_gen, "stream died")
+    router3._retry.stop()
+    router3._retry_passthrough()
+check("passthrough: one toast for a run that keeps dying", len(toasts) == 1, str(toasts))
+router3._on_pt_failed(router3._pt_gen, "stream died")
+lib3.update_settings(mic_volume=0.3)                 # e.g. a volume slider
+pump(0.3)
+check("passthrough: a settings change doesn't skip the retry delay",
+      router3._pt_wanted is None and router3._retry.isActive())
+lib3.update_settings(mic_passthrough="mic2")         # the user picks another microphone
+pump(0.3)
+check("passthrough: a new choice starts now, with a fresh delay",
+      router3._pt_wanted == ("mic2", "cable") and not router3._retry.isActive()
+      and router3._pt_failures == 0)
+router3._on_pt_failed(router3._pt_gen, "mic2 failed")
+check("passthrough: a new choice gets its own toast", toasts[-1:] == ["mic2 failed"] and len(toasts) == 2,
+      str(toasts))
+router3.shutdown()
+
+
+# passthrough worker: stream errors and a silent microphone stop the run and report it
+class FakeStream:
+    def __init__(self):
+        self.st, self.err, self.stopped = dr.QtAudio.State.ActiveState, dr.QtAudio.Error.NoError, 0
+    def state(self): return self.st
+    def error(self): return self.err
+    def stop(self): self.stopped += 1
+    def deleteLater(self): pass
+
+
+def armed_worker(gen):
+    w = dr._Passthrough()
+    w._gen, w._src, w._sink = gen, FakeStream(), FakeStream()
+    w._in_io = w._out_io = object()
+    got = {"failed": [], "running": []}
+    w.failed.connect(lambda g, m: got["failed"].append((g, m)))
+    w.running.connect(lambda g, on: got["running"].append((g, on)))
+    return w, got
+
+
+w, got = armed_worker(7)
+w._sink.st = dr.QtAudio.State.IdleState
+w._sink.err = dr.QtAudio.Error.UnderrunError
+w._check_streams()
+check("worker: an idle/underrun cable is normal", not got["failed"] and w._src is not None)
+src = w._src
+src.st, src.err = dr.QtAudio.State.StoppedState, dr.QtAudio.Error.IOError
+w._check_streams()
+check("worker: a stream error stops the run and reports it with its generation",
+      len(got["failed"]) == 1 and got["failed"][0][0] == 7 and "smesso di funzionare" in got["failed"][0][1]
+      and got["running"] == [(7, False)] and w._src is None and src.stopped == 1, str(got))
+w, got = armed_worker(8)
+w._last_data = dr.time.monotonic() - dr.STALL_S - 1
+w._check_stall()
+check("worker: no audio from the microphone for 3 s = dead stream", [g for g, _m in got["failed"]] == [8])
+w, got = armed_worker(9)
+w._last_data = dr.time.monotonic()
+w._check_stall()
+w.stop()
+check("worker: our own stop is not a failure", not got["failed"] and got["running"] == [(9, False)])
+
+# shutdown: the worker ends its thread itself
+lib4 = build_library(os.path.join(TMP, "thr"), 1)
+router4 = DeviceRouter(lib4, devices=FakeDevices())
+thread4 = router4._thread
+pump(0.05)
+router4.shutdown()
+check("shutdown: passthrough thread finished, not left behind",
+      thread4.isFinished() and not dr._STUCK_THREADS and router4._thread is None)
 
 # ---------------------------------------------------------------------- engine: mic device
 from soundboard.audio_engine import INJECT_SINK_NAME, AudioEngine  # noqa: E402
