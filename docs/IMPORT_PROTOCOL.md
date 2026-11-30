@@ -55,15 +55,20 @@ The command prints `added: …` or `refused: …`. Its exit status is 0 when eve
 
 | | |
 |---|---|
-| Socket | UNIX stream socket at `$XDG_RUNTIME_DIR/poundsad/import.sock` |
-| Permissions | folder `0700`, socket `0600`; peers of another user are disconnected (`SO_PEERCRED`) |
+| Socket (Linux) | UNIX stream socket at `$XDG_RUNTIME_DIR/poundsad/import.sock` |
+| Socket (macOS) | UNIX stream socket at `$TMPDIR/poundsad/import.sock` (`$XDG_RUNTIME_DIR` wins when set) |
+| Pipe (Windows) | named pipe `\\.\pipe\poundsad-import-<user name>` (byte mode) |
+| Permissions | folder `0700`, socket `0600`; peers of another user are disconnected (`SO_PEERCRED`, `getpeereid()` on macOS). Windows: the pipe's ACL admits only the same user |
 | Framing | one JSON object per line, UTF-8, ending with `\n`; at most 64 KiB per line |
 | Connections | one or many; several requests may be sent on one connection |
 | Lifetime | the socket exists while PoundSad runs and is removed when it quits |
 
-- **No `$XDG_RUNTIME_DIR`:** there is no socket.
+- **No `$XDG_RUNTIME_DIR`** (Linux): there is no socket.
+- **Windows clients** open the pipe as a file (`CreateFileW`, read/write) and exchange the same
+  JSON lines; `import_client.py` does it with ctypes only. `\\.\pipe\…` names are machine
+  wide, which is why the user name is part of it.
 - **Test instances:** PoundSad's tests set `SOUNDBOARD_INSTANCE_ID`, and the socket is then named
-  `import-<id>.sock`. A normal session never sets it.
+  `import-<id>.sock` (Windows: `poundsad-import-<user>-<id>`). A normal session never sets it.
 - **Flatpak browsers:** the client must run outside the browser sandbox. Nagare already does: its
   host runs outside the sandbox, started by the browser or, for a Flatpak browser, by systemd.
 

@@ -1,6 +1,8 @@
 """Application entry point: builds the Qt app and wires library, engine, router and UI.
 
-Command line: ``python3 -m soundboard [--minimized] [soundpad://sound/url/<url> | <http(s) url>]``.
+Command line: ``python3 -m soundboard [--minimized] [soundpad://sound/url/<url> | <http(s) url>]``,
+or ``--quit``: ask a running instance to quit normally (the Windows installer and uninstaller use
+it before replacing files) and exit at once, without starting the GUI.
 If an instance is already running, the link is forwarded to it (single-instance socket,
 newline-delimited ``show`` / ``open <uri>`` / ``ping`` messages) and this process exits. A lock
 file (``$XDG_RUNTIME_DIR/<socket name>.lock``, flock) makes near-simultaneous launches wait for
@@ -16,21 +18,35 @@ component (tests: never touch the user's real "soundboard" bindings).
 
 Restart (e.g. after a language change): ``Components.request_restart()`` runs the normal clean
 shutdown, releases the single-instance socket and re-executes ``python -m soundboard`` in the
-same process (same PID, cwd and environment; no ``--minimized``, no link).
+same process (same PID, cwd and environment; no ``--minimized``, no link). On Windows, where
+``exec`` is only a spawn, and in the installed Windows/macOS app, a new process is started and
+this one quits (the new one waits for the instance lock).
+
+Windows / macOS: the microphone output is ``device_router.DeviceRouter`` (a virtual cable)
+instead of the PipeWire router, the global hotkeys are ``hotkeys_native`` instead of KDE's,
+the single-instance socket is a per-user named pipe (Windows) or lives in ``$TMPDIR`` (macOS),
+and macOS hands ``soundpad://`` links and files dropped on the Dock icon over as
+``QFileOpenEvent`` (``_FileOpenFilter``).
+
+``SOUNDBOARD_SMOKE_TEST=1`` (CI of the installers): build everything with a throw-away config,
+check that ffmpeg runs, print ``SMOKE OK ...`` (also into the file ``$SOUNDBOARD_SMOKE_TEST_OUT``:
+a windowed Windows exe has no stdout) and quit.
 """
 from __future__ import annotations
 
 import os
 
+from .platform_support import IS_LINUX, IS_MACOS, IS_WINDOWS  # noqa: E402  (no Qt import)
+
 # Must be set before QtMultimedia initialises (see audio_engine.py for the reasons):
 # Qt's native PipeWire backend lets EasyEffects grab every stream, so use pipewire-pulse,
 # and skip the slow hardware-decoder probe.
-os.environ.setdefault("QT_AUDIO_BACKEND", "pulseaudio")
+if IS_LINUX:
+    os.environ.setdefault("QT_AUDIO_BACKEND", "pulseaudio")
 os.environ.setdefault("QT_FFMPEG_DECODING_HW_DEVICE_TYPES", ",")
 os.environ.setdefault("QT_FFMPEG_ENCODING_HW_DEVICE_TYPES", ",")
 
 import errno  # noqa: E402
-import fcntl  # noqa: E402
 import re  # noqa: E402
 import signal  # noqa: E402
 import subprocess  # noqa: E402
@@ -38,7 +54,7 @@ import sys  # noqa: E402
 import time  # noqa: E402
 from dataclasses import dataclass  # noqa: E402
 
-from PySide6.QtCore import QTimer  # noqa: E402
+from PySide6.QtCore import QEvent, QObject, QTimer  # noqa: E402
 from PySide6.QtGui import QKeySequence, QShortcut  # noqa: E402
 from PySide6.QtNetwork import QLocalServer, QLocalSocket  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
@@ -51,19 +67,20 @@ _MAX_MESSAGE = 64 * 1024
 
 
 def _runtime_dir() -> str | None:
-    base = os.environ.get("XDG_RUNTIME_DIR") or ""
-    return base if base and os.path.isabs(base) and os.path.isdir(base) else None
+    from .platform_support import runtime_dir
+    return runtime_dir()
 
 
 def socket_name() -> str:
     """Single-instance socket; ``SOUNDBOARD_INSTANCE_ID`` isolates test instances. A full path
-    in ``$XDG_RUNTIME_DIR`` (per user, mode 0700: no other user can pre-create or reach it)
-    when available, else the bare name (Qt puts it in the temp dir)."""
+    in ``$XDG_RUNTIME_DIR`` (Linux) or ``$TMPDIR`` (macOS), both per user with mode 0700, so no
+    other user can pre-create or reach it, when available, else the bare name (Qt puts it in
+    the temp dir). Windows: a named pipe with the user in its name (pipes are machine wide;
+    the server also restricts access to this user)."""
+    from .platform_support import local_socket_name
     inst = re.sub(r"[^A-Za-z0-9_.-]", "", os.environ.get("SOUNDBOARD_INSTANCE_ID", ""))[:40]
     name = f"{_SOCKET_BASE}-{inst}" if inst else _SOCKET_BASE
-    base = _runtime_dir()
-    path = os.path.join(base, name) if base else name
-    return path if len(os.fsencode(path)) < 108 else name   # sun_path limit
+    return local_socket_name(name)
 
 
 def _env_flag(name: str) -> bool:
@@ -137,17 +154,16 @@ class Components:
                 stream.flush()
             except Exception:
                 pass
-        try:
-            os.execv(argv[0], argv)
-        except OSError as exc:
-            # exec failed (should not happen): start a fresh process instead, then quit.
-            print(f"soundboard: restart via exec failed ({exc}); spawning a new process", flush=True)
+        if not IS_WINDOWS:   # Windows' execv is a spawn + exit: use the explicit path below
             try:
-                subprocess.Popen(argv, start_new_session=True, close_fds=True)
-            finally:
-                app = QApplication.instance()
-                if app is not None:
-                    app.quit()
+                os.execv(argv[0], argv)
+            except OSError as exc:
+                # exec failed (should not happen): start a fresh process instead, then quit.
+                print(f"soundboard: restart via exec failed ({exc}); spawning a new process", flush=True)
+        _spawn_detached(argv)
+        app = QApplication.instance()
+        if app is not None:
+            app.quit()
 
     def release_instance_socket(self) -> None:
         """Stop listening on the single-instance socket and remove its file (idempotent)."""
@@ -196,17 +212,31 @@ class Components:
 
 def restart_argv() -> list[str]:
     """Command line of a restart: the plain app (never ``--minimized`` nor a link). Installed
-    from a package: its launcher (which sets the module path itself)."""
-    from .autostart import packaged_launcher
-    launcher = packaged_launcher()
-    if launcher:
-        return [launcher]
-    return [sys.executable, "-m", "soundboard"]
+    from a package: its launcher (which sets the module path itself); Windows/macOS installer:
+    the app's own executable."""
+    from .platform_support import app_command
+    return app_command()
+
+
+def _spawn_detached(argv: list[str]) -> None:
+    """Start ``argv`` as an independent process (it outlives this one)."""
+    try:
+        if IS_WINDOWS:
+            flags = (getattr(subprocess, "DETACHED_PROCESS", 0x08)
+                     | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x200))
+            subprocess.Popen(argv, creationflags=flags, close_fds=True)
+        else:
+            subprocess.Popen(argv, start_new_session=True, close_fds=True)
+    except OSError as exc:
+        print(f"soundboard: cannot start {argv[0]}: {exc}", file=sys.stderr, flush=True)
 
 
 def _ensure_importable() -> None:
     """The re-executed ``-m soundboard`` keeps the cwd; if the package is not importable from
     there (started from elsewhere with sys.path tweaks), add its parent folder to PYTHONPATH."""
+    from .platform_support import is_frozen
+    if is_frozen():
+        return
     parent = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     try:
         if os.path.samefile(os.getcwd(), parent):
@@ -222,8 +252,6 @@ def build(config_path=None, start_router: bool = True) -> Components:
     """Create and wire every component. Requires an existing QApplication."""
     from .audio_engine import AudioEngine
     from .config import Library
-    from .hotkeys import HotkeyController
-    from .pipewire_router import PipeWireRouter
     from .ui.main_window import MainWindow
     from .web_import import WebImporter
 
@@ -231,13 +259,8 @@ def build(config_path=None, start_router: bool = True) -> Components:
     # Language must be chosen before any UI text is created (changing it needs a restart).
     from . import i18n
     i18n.init(library.settings.language)
-    router = PipeWireRouter()
     engine = AudioEngine(library)
-
-    # The engine must never play the "mic copy" while the internal sink is missing:
-    # Qt would silently fall back to the default output (the user's headphones).
-    router.sink_ready_changed.connect(engine.set_inject_sink_ready)
-    engine.set_inject_sink_ready(router.is_sink_ready())
+    router = _make_router(library, engine)
 
     def sync_router_target() -> None:
         s = library.settings
@@ -250,8 +273,7 @@ def build(config_path=None, start_router: bool = True) -> Components:
         router.start()
     sync_router_target()
 
-    # Global hotkeys (KDE KGlobalAccel); degrades to "not available" without it.
-    hotkeys = HotkeyController(library, engine)
+    hotkeys = _make_hotkeys(library, engine)
 
     window = MainWindow(library, engine, router, hotkeys=hotkeys)
     startup = getattr(window.settings_page, "startup", None)  # startup card: autostart errors
@@ -262,6 +284,39 @@ def build(config_path=None, start_router: bool = True) -> Components:
     parts = Components(library, engine, router, window, importer, hotkeys)
     window.restart_hook = parts.request_restart   # settings: "restart now" after a language change
     return parts
+
+
+def _make_router(library, engine):
+    """Linux: the PipeWire router (internal sink + links into the recording apps).
+    Windows/macOS: the virtual-cable router (device_router.py)."""
+    if IS_LINUX:
+        from .pipewire_router import PipeWireRouter
+        router = PipeWireRouter()
+        # The engine must never play the "mic copy" while the internal sink is missing:
+        # Qt would silently fall back to the default output (the user's headphones).
+        router.sink_ready_changed.connect(engine.set_inject_sink_ready)
+        engine.set_inject_sink_ready(router.is_sink_ready())
+        return router
+    from .device_router import DeviceRouter
+    router = DeviceRouter(library)
+    router.device_changed.connect(engine.set_mic_device)
+    engine.set_mic_device(router.device_id())
+    return router
+
+
+def _make_hotkeys(library, engine):
+    """Global hotkeys: KDE KGlobalAccel on Linux (degrades to "not available" elsewhere),
+    the system API on Windows (RegisterHotKey) and macOS (Carbon RegisterEventHotKey)."""
+    if IS_LINUX:
+        from .hotkeys import HotkeyController
+        return HotkeyController(library, engine)
+    try:
+        from .hotkeys_native import NativeHotkeyController
+    except ImportError:
+        import traceback
+        traceback.print_exc()
+        return None
+    return NativeHotkeyController(library, engine)
 
 
 def _wire_importer(importer, window) -> None:
@@ -302,6 +357,26 @@ def _start_import_server(parts: Components):
     return srv
 
 
+def _reopen_on_activate(app, parts: Components) -> None:
+    """macOS: clicking the Dock icon (or Cmd+Tab to the app) while the window is hidden in the
+    menu bar brings it back, as macOS users expect. The first activation right after a hidden
+    (``--minimized``) start at login is ignored."""
+    from PySide6.QtCore import Qt
+    t0 = time.monotonic()
+
+    def on_state(state) -> None:
+        if state != Qt.ApplicationState.ApplicationActive or time.monotonic() - t0 < 2.0:
+            return
+        window = parts.window
+        if window is not None and not window.isVisible():
+            if parts.tray is not None:
+                parts.tray.show_window()
+            else:
+                _raise_window(window)
+
+    app.applicationStateChanged.connect(on_state)
+
+
 def _raise_window(window) -> None:
     if window.isMinimized():
         window.showNormal()  # keep a maximized window maximized otherwise
@@ -332,6 +407,9 @@ def _handle_message(parts: Components, line: str) -> None:
     line = line.strip()
     if line == "ping":
         return
+    if line == "quit":   # --quit (installer): the normal quit, an editor with unsaved edits may ask
+        QTimer.singleShot(0, parts.request_quit)
+        return
     if parts.tray is not None:
         parts.tray.show_window()  # also when the window is hidden in the tray
     else:
@@ -354,6 +432,23 @@ def _instance_lock_path() -> str:
     return os.path.join(base, os.path.basename(socket_name()) + ".lock")
 
 
+def _lock_fd(fd: int) -> None:
+    """Exclusive, non-blocking lock held until the fd is closed (process exit / exec).
+    Raises OSError (EWOULDBLOCK/EAGAIN/EACCES when another process holds it)."""
+    if IS_WINDOWS:
+        import msvcrt
+        try:
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+        except OSError as exc:
+            # msvcrt reports a held lock as EDEADLOCK/EACCES: normalise to EWOULDBLOCK.
+            if exc.errno in (errno.EACCES, getattr(errno, "EDEADLOCK", 36), errno.EDEADLK):
+                raise OSError(errno.EWOULDBLOCK, str(exc)) from exc
+            raise
+    else:
+        import fcntl
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
 def _try_instance_lock() -> bool:
     """Take the single-instance lock (non-blocking). False: another process holds it (an
     instance is starting up). On I/O errors the lock is skipped (True: start anyway)."""
@@ -368,7 +463,7 @@ def _try_instance_lock() -> bool:
         print(f"soundboard: cannot open the instance lock {path}: {exc}", flush=True)
         return True
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        _lock_fd(fd)
     except OSError as exc:
         os.close(fd)
         if exc.errno in (errno.EWOULDBLOCK, errno.EAGAIN, errno.EACCES):
@@ -384,6 +479,8 @@ def _listen_for_instances(parts: Components) -> QLocalServer:
     window = parts.window
     QLocalServer.removeServer(name)  # stale socket after a crash (main() holds the instance lock)
     server = QLocalServer(window)
+    if IS_WINDOWS:   # named pipes are machine wide: only this user may connect
+        server.setSocketOptions(QLocalServer.SocketOption.UserAccessOption)
 
     def on_connection():
         while server.hasPendingConnections():
@@ -451,7 +548,11 @@ def launch(app: QApplication, *, uri: str | None = None, minimized: bool = False
     QShortcut(QKeySequence("Ctrl+Q"), parts.window,
               activated=lambda: None if capture_active() else parts.request_quit())
     app.aboutToQuit.connect(parts.shutdown)
+    # Windows logout / shutdown: the process may be ended without aboutToQuit; save now.
+    app.commitDataRequest.connect(lambda *_: parts.library.flush())
     parts.tray.start(minimized)
+    if IS_MACOS:
+        _reopen_on_activate(app, parts)
     if uri:
         QTimer.singleShot(0, lambda: parts.importer.import_url(uri))
     return parts
@@ -463,19 +564,184 @@ _QUIT_SIGNALS = ("SIGINT", "SIGTERM", "SIGHUP", "SIGQUIT")
 
 def install_signal_handlers(parts: Components) -> None:
     """Ctrl+C / SIGTERM (logout) / SIGHUP (terminal closed) / SIGQUIT -> non-cancellable clean
-    quit, so the internal sink, links and active shortcuts are always removed."""
+    quit, so the internal sink, links and active shortcuts are always removed. (Windows has
+    only SIGINT/SIGTERM.)"""
     for name in _QUIT_SIGNALS:
-        signal.signal(getattr(signal, name), lambda *_: parts.force_quit())
+        sig = getattr(signal, name, None)
+        if sig is not None:
+            signal.signal(sig, lambda *_: parts.force_quit())
+
+
+class _FileOpenFilter(QObject):
+    """macOS: ``soundpad://`` links (CFBundleURLTypes) and files dropped on the Dock icon arrive
+    as ``QFileOpenEvent`` (not argv), also before the window exists: they are queued until
+    ``attach(parts)``."""
+
+    def __init__(self, app):
+        super().__init__(app)
+        self._parts = None
+        self._queue: list = []
+        app.installEventFilter(self)
+
+    def eventFilter(self, obj, event):
+        if event.type() == QEvent.Type.FileOpen:
+            try:
+                url = event.url()
+                target = url.toLocalFile() if url.isLocalFile() else url.toString()
+                target = target or event.file()
+            except Exception:
+                target = None
+            if target:
+                if self._parts is None:
+                    self._queue.append(target)
+                else:
+                    self._open(target)
+            return True
+        return False
+
+    def attach(self, parts) -> None:
+        self._parts = parts
+        queue, self._queue = self._queue, []
+        for target in queue:
+            self._open(target)
+
+    def pending_uri(self) -> str | None:
+        """First queued link/file: lets a second launch forward it to the running instance."""
+        return self._queue[0] if self._queue else None
+
+    def _open(self, target: str) -> None:
+        parts = self._parts
+        if parts is None:
+            return
+        if os.path.isabs(target) and os.path.isfile(target):
+            try:
+                sound = parts.library.add_sound(target)
+            except Exception as exc:
+                parts.window.show_message(str(exc), "error")
+                return
+            if parts.tray is not None:
+                parts.tray.show_window()
+            else:
+                _raise_window(parts.window)
+            parts.window.show_message(tr("Added: {name}", name=sound.name), "info")
+            parts.window.select_sound(sound.id)
+            return
+        _handle_message(parts, f"open {target}")
+
+
+def _set_windows_app_id() -> None:
+    """Windows: own taskbar group and notification identity (else they show "Python")."""
+    try:
+        import ctypes
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("LeoOme.PoundSad")
+    except Exception:
+        pass
+
+
+def _smoke_test_setup() -> bool:
+    """``SOUNDBOARD_SMOKE_TEST=1``: isolate everything (temp config, own instance id, no import
+    socket) before anything is built. Returns whether the smoke test is on."""
+    if not _env_flag("SOUNDBOARD_SMOKE_TEST"):
+        return False
+    import tempfile
+    tmp = tempfile.mkdtemp(prefix="poundsad-smoke-")
+    os.environ["XDG_CONFIG_HOME"] = tmp
+    os.environ.setdefault("SOUNDBOARD_INSTANCE_ID", "smoke")
+    os.environ["SOUNDBOARD_NO_IMPORT_SERVER"] = "1"
+    return True
+
+
+SMOKE_FILTERS = ("areverse", "aecho", "afftfilt", "acrusher", "bass", "highpass", "lowpass", "asplit",
+                 "amix", "alimiter", "afade", "atrim", "astats", "atempo", "asetrate", "aresample",
+                 "aformat", "volume")
+
+
+def _smoke_test_report(parts: Components) -> int:
+    """Checks that only a real installation can fail (bundled ffmpeg, Qt plugins, hotkey
+    backend); writes one line to stdout and to ``$SOUNDBOARD_SMOKE_TEST_OUT``."""
+    from PySide6.QtMultimedia import QMediaDevices
+    from .platform_support import ffmpeg_exe, no_window_kwargs
+    ffmpeg = ffmpeg_exe()
+    problems = []
+    version = "?"
+    try:
+        out = subprocess.run([ffmpeg, "-hide_banner", "-version"], capture_output=True, timeout=30,
+                             text=True, **no_window_kwargs())
+        version = (out.stdout.splitlines() or ["?"])[0].strip()
+        if out.returncode != 0:
+            problems.append(f"ffmpeg exit {out.returncode}")
+    except (OSError, subprocess.SubprocessError) as exc:
+        problems.append(f"ffmpeg: {exc}")
+    # Filters of the editor's chain (audio_engine.py). rubberband (pitch/speed quality) is
+    # optional: without it the engine uses asetrate+atempo; the line says which one is used.
+    from . import audio_engine
+    filters = audio_engine._ffmpeg_filters()
+    missing = sorted(set(SMOKE_FILTERS) - filters)
+    if missing:
+        problems.append("ffmpeg lacks filters: " + ", ".join(missing))
+    rubberband = "yes" if "rubberband" in filters else "no"
+    try:
+        outputs = len(QMediaDevices.audioOutputs())
+    except Exception as exc:
+        outputs = -1
+        problems.append(f"QtMultimedia: {exc}")
+    hk = parts.hotkeys
+    backend = getattr(hk, "backend_name", lambda: "kde" if hk is not None else "none")()
+    if not IS_LINUX and (hk is None or not hk.is_available()):
+        reason = hk.unavailable_reason() if hk is not None else "controller not created"
+        problems.append(f"hotkeys ({backend}): {reason}")
+    status = "FAIL " + "; ".join(problems) if problems else "OK"
+    line = (f"SMOKE {status} ffmpeg={ffmpeg} ffmpeg_version={version!r} rubberband={rubberband} "
+            f"outputs={outputs} "
+            f"router={getattr(parts.router, 'kind', 'pipewire')} hotkeys={backend}")
+    print(line, flush=True)
+    path = os.environ.get("SOUNDBOARD_SMOKE_TEST_OUT", "")
+    if path:
+        try:
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(line + "\n")
+        except OSError as exc:
+            print(f"soundboard: cannot write {path}: {exc}", file=sys.stderr, flush=True)
+    return 1 if problems else 0
+
+
+def _quit_running_instance() -> int:
+    """``--quit``: send ``quit`` to a running instance; no GUI, exit 0 whether one runs or not."""
+    from PySide6.QtCore import QCoreApplication
+    _app = QCoreApplication.instance() or QCoreApplication(sys.argv[:1])
+    sock = QLocalSocket()
+    sock.connectToServer(socket_name())
+    if not sock.waitForConnected(1000):
+        return 0
+    sock.write(b"quit\n")
+    sock.flush()
+    sock.waitForBytesWritten(1000)
+    sock.disconnectFromServer()
+    return 0
 
 
 def main() -> int:
+    if "--quit" in sys.argv[1:]:
+        return _quit_running_instance()
+    smoke = _smoke_test_setup()
+    if IS_WINDOWS:
+        _set_windows_app_id()
     app = QApplication(sys.argv)
     from . import APP_NAME
     app.setApplicationName(APP_NAME)
     app.setApplicationDisplayName(APP_NAME)
-    app.setDesktopFileName(APP_ID)  # Wayland app_id -> matches soundboard.desktop (taskbar icon)
+    if IS_LINUX:
+        app.setDesktopFileName(APP_ID)  # Wayland app_id -> matches soundboard.desktop (taskbar icon)
+    else:
+        from .tray import tray_icon
+        app.setWindowIcon(tray_icon())   # Windows title bar/taskbar, macOS Dock (unbundled runs)
+    opener = _FileOpenFilter(app) if IS_MACOS else None
+    if opener is not None:
+        app.processEvents()   # a launch caused by a link delivers it right away
 
     uri, minimized = parse_args(app.arguments()[1:])
+    if uri is None and opener is not None:
+        uri = opener.pending_uri()
     quiet = minimized and not uri
     if _notify_running_instance(uri, quiet=quiet):
         return 0
@@ -491,8 +757,25 @@ def main() -> int:
             return 1
         time.sleep(0.2)
 
-    parts = launch(app, uri=uri, minimized=minimized,
+    if opener is not None and uri is not None and uri == opener.pending_uri():
+        opener._queue.pop(0)   # launch() imports it itself
+    parts = launch(app, uri=uri, minimized=minimized or smoke,
                    start_router=not _env_flag("SOUNDBOARD_NO_ROUTER"))
+    if opener is not None:
+        opener.attach(parts)
+    if smoke:
+        result = {"code": 1}
+
+        def finish_smoke():
+            result["code"] = _smoke_test_report(parts)
+            app.quit()
+
+        QTimer.singleShot(1500, finish_smoke)
+        try:
+            app.exec()
+        finally:
+            parts.shutdown()
+        return result["code"]
 
     install_signal_handlers(parts)
     tick = QTimer()

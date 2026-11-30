@@ -1,0 +1,8 @@
+{
+  "Global shortcuts could not be started: {error}": "Impossibile avviare le scorciatoie globali: {error}",
+  "Refused by the system (error {code})": "Rifiutata dal sistema (errore {code})",
+  "The system didn't respond": "Il sistema non ha risposto",
+  "This key can't be used for global shortcuts on this system": "Questo tasto non può essere usato per le scorciatoie globali su questo sistema",
+  "another app": "un'altra app",
+  "macOS doesn't allow this shortcut without Command (⌘) or Control (⌃)": "macOS non consente questa scorciatoia senza Comando (⌘) o Controllo (⌃)"
+}

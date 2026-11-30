@@ -273,11 +273,20 @@ class TrayController(QObject):
         self.library.update_settings(hotkeys_enabled=bool(on))
 
     # --- state
+    def _cable_mode(self) -> bool:
+        """Windows/macOS virtual-cable mode (see device_router.py)."""
+        try:
+            return bool(self._controller is not None and self._controller.is_cable_mode())
+        except AttributeError:
+            return False
+
     def status_lines(self) -> list[str]:
         s = self.library.settings
         if not s.mic_enabled:
             mic = tr("Microphone: off")
-        elif not s.mic_source:
+        elif self._cable_mode() and not self._controller.mic_available():
+            mic = tr("Microphone: no virtual cable")
+        elif not s.mic_source and not self._cable_mode():
             mic = tr("Microphone: choose a source")
         else:
             text = tr("active")
@@ -301,7 +310,10 @@ class TrayController(QObject):
                            (self.act_hotkeys, s.hotkeys_enabled)):
             if act.isChecked() != bool(value):
                 act.setChecked(bool(value))   # actions are wired to triggered(): no feedback loop
-        self.act_mic.setEnabled(bool(s.mic_source))
+        if self._cable_mode():
+            self.act_mic.setEnabled(self._controller.mic_available() or s.mic_enabled)
+        else:
+            self.act_mic.setEnabled(bool(s.mic_source))
         if self.icon is not None:
             tip = self.tooltip()
             if self.icon.toolTip() != tip:

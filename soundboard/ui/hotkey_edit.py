@@ -291,6 +291,24 @@ class HotkeyBridge(QObject):
     def enabled(self) -> bool:
         return bool(getattr(self.library.settings, "hotkeys_enabled", True))
 
+    def is_kde(self) -> bool:
+        """The KDE controller (Linux), as opposed to the Windows/macOS one (hotkeys_native)."""
+        return self.hotkeys is None or not hasattr(self.hotkeys, "unavailable_reason")
+
+    def unavailable_text(self) -> str:
+        """Why shortcuts don't work here (translated)."""
+        if not self.is_kde():
+            try:
+                reason = self.hotkeys.unavailable_reason()
+            except Exception:
+                reason = None
+            if reason:
+                return reason
+            return tr("This system doesn't allow global shortcuts.")
+        return tr("KDE's global shortcut service (KGlobalAccel) can't be reached.\n"
+                  "You can still assign keys: they will be activated when the service is "
+                  "available.")
+
     def set_enabled(self, on: bool) -> None:
         self.library.update_settings(hotkeys_enabled=bool(on))
 
@@ -314,10 +332,7 @@ class HotkeyBridge(QObject):
     def status(self) -> tuple[str, str, str]:
         """(text, level, tooltip) for a StatusLabel."""
         if not self.available():
-            return (tr("Not available on this system"), "warn",
-                    tr("KDE's global shortcut service (KGlobalAccel) can't be reached.\n"
-                       "You can still assign keys: they will be activated when the service is "
-                       "available."))
+            return (tr("Not available on this system"), "warn", self.unavailable_text())
         if not self.enabled():
             return (tr("Shortcuts off"), "off", tr("Turn on global shortcuts to use them in games too."))
         failed = self.failed_bindings()
@@ -357,9 +372,17 @@ class HotkeyBridge(QObject):
         owner = self.library.hotkey_owner(hotkey, exclude=exclude)
         if owner:
             return ("error", tr("Already used by {owner}", owner=owner))
-        other = self.system_conflict(hotkey)
-        if other:
-            return ("error", tr("Already used by KDE/an app: {owner}", owner=other))
+        if self.is_kde():
+            other = self.system_conflict(hotkey)
+            if other:
+                return ("error", tr("Already used by KDE/an app: {owner}", owner=other))
+        else:   # Windows/macOS: taken by another app, no such key, refused by macOS
+            try:
+                problem = self.hotkeys.binding_problem(hotkey)
+            except Exception:
+                problem = None
+            if problem:
+                return ("error", problem)
         if lone_key_refused(hotkey):
             return ("error", lone_key_warning(hotkey) or lone_control_warning_text())
         warn = lone_key_warning(hotkey)

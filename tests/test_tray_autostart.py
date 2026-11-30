@@ -614,7 +614,9 @@ except OSError:
 out = sh(f"gdbus call --session --dest org.kde.kglobalaccel --object-path /component/{COMP} "
          "--method org.kde.kglobalaccel.Component.shortcutNames 2>&1")
 check("KGlobalAccel test component has no actions", "@as []" in out or "([],)" in out
-      or "No such object" in out or "UnknownObject" in out or "does not exist" in out, out.strip()[:200])
+      or "No such object" in out or "UnknownObject" in out or "does not exist" in out
+      or "ServiceUnknown" in out,   # no KDE at all (CI): nothing can be left registered
+      out.strip()[:200])
 check("real ~/.config/autostart untouched", os.path.exists(REAL_AUTOSTART) == real_autostart_before)
 
 shutil.rmtree(TMP, ignore_errors=True)

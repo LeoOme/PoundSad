@@ -2,7 +2,8 @@
 
 Standard library only (no Qt, no PoundSad imports beyond this file), so other programs can copy
 this module as it is (MIT license), e.g. the local host of the Nagare browser extension.
-The protocol is described in docs/IMPORT_PROTOCOL.md.
+The protocol is described in docs/IMPORT_PROTOCOL.md. Transport: a UNIX socket on Linux and
+macOS, a per-user named pipe on Windows (``socket_path()`` says where).
 
 Command line, handy for trying it out::
 
@@ -33,6 +34,7 @@ import os
 import re
 import socket
 import sys
+import time
 
 PROTOCOL_VERSION = 1
 SOCKET_DIR = "poundsad"
@@ -41,15 +43,137 @@ CONNECT_TIMEOUT_S = 2.0
 IMPORT_TIMEOUT_S = 300.0          # a copy of a multi-GB video may take a while
 
 
+IS_WINDOWS = sys.platform == "win32"
+PIPE_PREFIX = "\\\\.\\pipe\\"
+
+
+def _user_tag() -> str:
+    if hasattr(os, "getuid"):
+        return str(os.getuid())
+    name = os.environ.get("USERNAME") or os.environ.get("USER") or "user"
+    return "".join(c for c in name if c.isalnum() or c in "-_.")[:40] or "user"
+
+
 def socket_path() -> str | None:
-    """``$XDG_RUNTIME_DIR/poundsad/import.sock``; None without a usable ``$XDG_RUNTIME_DIR``.
+    """Where PoundSad listens, or None when it can't be listening.
+
+    * Linux: ``$XDG_RUNTIME_DIR/poundsad/import.sock`` (None without a usable ``$XDG_RUNTIME_DIR``);
+    * macOS: ``$TMPDIR/poundsad/import.sock`` (``$TMPDIR`` is per user, mode 0700;
+      ``$XDG_RUNTIME_DIR`` wins when set);
+    * Windows: the named pipe ``\\\\.\\pipe\\poundsad-import-<user name>``.
+
     ``SOUNDBOARD_INSTANCE_ID`` (PoundSad's test isolation) adds a suffix: ``import-<id>.sock``."""
+    inst = re.sub(r"[^A-Za-z0-9_.-]", "", os.environ.get("SOUNDBOARD_INSTANCE_ID", ""))[:40]
+    if IS_WINDOWS:
+        return f"{PIPE_PREFIX}poundsad-import-{_user_tag()}" + (f"-{inst}" if inst else "")
     base = os.environ.get("XDG_RUNTIME_DIR") or ""
+    if not base and sys.platform == "darwin":
+        base = os.environ.get("TMPDIR") or ""
     if not (base and os.path.isabs(base) and os.path.isdir(base)):
         return None
-    inst = re.sub(r"[^A-Za-z0-9_.-]", "", os.environ.get("SOUNDBOARD_INSTANCE_ID", ""))[:40]
     path = os.path.join(base, SOCKET_DIR, f"import-{inst}.sock" if inst else "import.sock")
-    return path if len(os.fsencode(path)) < 108 else None   # sun_path limit
+    limit = 104 if sys.platform == "darwin" else 108   # sun_path size
+    return path if len(os.fsencode(path)) < limit else None
+
+
+class _PipeConnection:
+    """Windows named-pipe client with the small part of the socket API the client uses
+    (``settimeout``, ``sendall``, ``recv``, ``shutdown``, ``close``). Reads poll
+    ``PeekNamedPipe``, so timeouts and ``abort()`` from another thread work without overlapped
+    I/O. ctypes only (stdlib)."""
+
+    _GENERIC_RW = 0x80000000 | 0x40000000
+    _OPEN_EXISTING = 3
+    _ERROR_FILE_NOT_FOUND = 2
+    _ERROR_PIPE_BUSY = 231
+    _ERROR_BROKEN_PIPE = 109
+
+    def __init__(self, path: str, timeout: float):
+        import ctypes
+        from ctypes import wintypes
+        self._ct = ctypes
+        k = ctypes.WinDLL("kernel32", use_last_error=True)
+        k.CreateFileW.restype = wintypes.HANDLE
+        k.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
+                                  wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+        k.WaitNamedPipeW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD]
+        k.WaitNamedPipeW.restype = wintypes.BOOL
+        k.ReadFile.argtypes = [wintypes.HANDLE, wintypes.LPVOID, wintypes.DWORD,
+                               ctypes.POINTER(wintypes.DWORD), wintypes.LPVOID]
+        k.ReadFile.restype = wintypes.BOOL
+        k.WriteFile.argtypes = [wintypes.HANDLE, wintypes.LPCVOID, wintypes.DWORD,
+                                ctypes.POINTER(wintypes.DWORD), wintypes.LPVOID]
+        k.WriteFile.restype = wintypes.BOOL
+        k.PeekNamedPipe.argtypes = [wintypes.HANDLE, wintypes.LPVOID, wintypes.DWORD,
+                                    ctypes.POINTER(wintypes.DWORD), ctypes.POINTER(wintypes.DWORD),
+                                    ctypes.POINTER(wintypes.DWORD)]
+        k.PeekNamedPipe.restype = wintypes.BOOL
+        k.CloseHandle.argtypes = [wintypes.HANDLE]
+        k.CloseHandle.restype = wintypes.BOOL
+        self._k, self._w = k, wintypes
+        self._timeout = timeout
+        self._closed = False
+        invalid = wintypes.HANDLE(-1).value
+        deadline = time.monotonic() + max(0.05, timeout)
+        while True:
+            h = k.CreateFileW(path, self._GENERIC_RW, 0, None, self._OPEN_EXISTING, 0, None)
+            if h and h != invalid:
+                self._h = h
+                return
+            err = ctypes.get_last_error()
+            if err == self._ERROR_FILE_NOT_FOUND:
+                raise FileNotFoundError(err, "PoundSad's pipe does not exist", path)
+            if err != self._ERROR_PIPE_BUSY or time.monotonic() > deadline:
+                raise ctypes.WinError(err)
+            k.WaitNamedPipeW(path, max(1, int((deadline - time.monotonic()) * 1000)))
+
+    def settimeout(self, timeout: float | None) -> None:
+        self._timeout = timeout
+
+    def sendall(self, data: bytes) -> None:
+        view = memoryview(data)
+        while view:
+            if self._closed:
+                raise ConnectionAbortedError("pipe closed")
+            done = self._w.DWORD(0)
+            chunk = bytes(view[:65536])
+            if not self._k.WriteFile(self._h, chunk, len(chunk), self._ct.byref(done), None):
+                raise self._ct.WinError(self._ct.get_last_error())
+            view = view[done.value:]
+
+    def recv(self, size: int) -> bytes:
+        deadline = None if self._timeout is None else time.monotonic() + self._timeout
+        avail = self._w.DWORD(0)
+        while True:
+            if self._closed:
+                raise ConnectionAbortedError("pipe closed")
+            if not self._k.PeekNamedPipe(self._h, None, 0, None, self._ct.byref(avail), None):
+                err = self._ct.get_last_error()
+                if err == self._ERROR_BROKEN_PIPE:
+                    return b""                         # PoundSad closed the connection
+                raise self._ct.WinError(err)
+            if avail.value:
+                break
+            if deadline is not None and time.monotonic() > deadline:
+                raise socket.timeout("timed out")
+            time.sleep(0.01)
+        buf = self._ct.create_string_buffer(min(size, avail.value))
+        got = self._w.DWORD(0)
+        if not self._k.ReadFile(self._h, buf, len(buf), self._ct.byref(got), None):
+            err = self._ct.get_last_error()
+            if err == self._ERROR_BROKEN_PIPE:
+                return b""
+            raise self._ct.WinError(err)
+        return buf.raw[:got.value]
+
+    def shutdown(self, _how=None) -> None:
+        self._closed = True          # a recv() polling in another thread stops at once
+
+    def close(self) -> None:
+        if getattr(self, "_h", None) is not None:
+            self._closed = True
+            self._k.CloseHandle(self._h)
+            self._h = None
 
 
 class PoundSadError(Exception):
@@ -89,6 +213,14 @@ class PoundSadClient:
         self._buf.clear()
         if not self.path:
             raise PoundSadNotRunning("no $XDG_RUNTIME_DIR: PoundSad's socket can't exist")
+        if IS_WINDOWS:
+            try:
+                self._sock = _PipeConnection(self.path, self._connect_timeout)
+            except FileNotFoundError as exc:
+                raise PoundSadNotRunning() from exc
+            if self._aborted:
+                self.abort()
+            return self
         sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         sock.settimeout(self._connect_timeout)
         try:

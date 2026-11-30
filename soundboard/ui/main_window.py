@@ -311,23 +311,22 @@ class BottomBar(QWidget):
         head = m.addAction(tr("Microphone source"))
         head.setEnabled(False)
         cur = self._c.settings.mic_source
-        srcs = self._c.sources()
-        names = set()
-        for src in srcs:
-            names.add(src.name)
-            act = m.addAction(src.description or src.name)
-            act.setToolTip(src.name)
-            act.setIcon(symbol_icon("play" if src.name == cur else "mic",
-                                    theme.ACCENT if src.name == cur else theme.TEXT_FAINT))
-            act.triggered.connect(lambda _=False, n=src.name: self._c.set_mic_source(n))
-        if cur and cur not in names:
-            act = m.addAction(tr("{name} (unavailable)", name=cur))
-            act.setEnabled(False)
-        if not srcs:
+        names = {src.name for src in self._c.sources()}
+        choices = self._c.source_choices()
+        for value, label, tooltip in choices:
+            act = m.addAction(label)
+            act.setToolTip(tooltip)
+            if value is not None and value not in names:   # the chosen one, unavailable now
+                act.setEnabled(False)
+                continue
+            act.setIcon(symbol_icon("play" if value == cur else "mic",
+                                    theme.ACCENT if value == cur else theme.TEXT_FAINT))
+            act.triggered.connect(lambda _=False, n=value: self._c.set_mic_source(n))
+        if not names:
             act = m.addAction(tr("No sources found"))
             act.setEnabled(False)
         m.addSeparator()
-        tip = m.addAction(tr("Tip: choose “Easy Effects Source” to keep your filters"))
+        tip = m.addAction(self._c.source_tip())
         tip.setEnabled(False)
 
     def sync(self) -> None:
@@ -345,9 +344,13 @@ class BottomBar(QWidget):
         self.monitor_vol.setToolTip(tr("Your volume: {percent}%", percent=round(s.monitor_volume * 100)))
         self.mic_vol.setToolTip(tr("Microphone volume: {percent}%", percent=round(s.mic_volume * 100)))
         self.source_btn.setText(self._c.source_label())
-        self.source_btn.setToolTip(tr("Microphone source: {source}\n\nChoose the source your apps record "
-                                      "from, e.g. “Easy Effects Source” to keep your filters.",
-                                      source=self._c.source_label()))
+        if self._c.is_cable_mode():
+            self.source_btn.setToolTip(tr("Virtual cable: {device}", device=self._c.source_label())
+                                       + "\n\n" + self._c.source_tip())
+        else:
+            self.source_btn.setToolTip(tr("Microphone source: {source}\n\nChoose the source your apps record "
+                                          "from, e.g. “Easy Effects Source” to keep your filters.",
+                                          source=self._c.source_label()))
         self.source_btn.updateGeometry()
         for seg in (self.other_seg, self.other_seg2):
             seg.set_value(s.other_sounds_policy)

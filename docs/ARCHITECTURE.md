@@ -6,7 +6,7 @@ For installation and usage see the [README](../README.md).
 
 ## Principles
 
-- **Stack:** Python ≥ 3.10, PySide6 (QtWidgets, QtMultimedia, QtNetwork, QtDBus) and the standard
+- **Stack:** Python ≥ 3.10, PySide6 (QtWidgets, QtMultimedia, QtNetwork, QtDBus on Linux) and the standard
   library. No numpy and no other pip dependencies. External tools: `ffmpeg`/`ffprobe`, `pactl`,
   `pw-dump`, `pw-link`.
 - **Never block the GUI thread.** External commands run in `QProcess` (asynchronous), or as short
@@ -27,14 +27,17 @@ soundboard/
   app.py               QApplication, wiring of all components, single instance, CLI, signals
   config.py            Sound / Settings dataclasses, Library (persistent JSON), validation
   audio_engine.py      decoding, PCM cache, voices (QAudioSink), policies, preview, export
-  pipewire_router.py   internal null sink, graph monitoring, links into recording apps
-  hotkeys.py           KDE KGlobalAccel over D-Bus, kept in sync with the Library
+  platform_support.py  which OS, per-OS paths (config, runtime dir), bundled ffmpeg, app command
+  pipewire_router.py   internal null sink, graph monitoring, links into recording apps (Linux)
+  device_router.py     virtual-cable output + microphone passthrough (Windows, macOS)
+  hotkeys.py           KDE KGlobalAccel over D-Bus, kept in sync with the Library (Linux)
+  hotkeys_native.py    RegisterHotKey (Windows) / Carbon hot keys (macOS), same API
   web_import.py        soundpad:// and http(s) downloads into the library
   import_server.py     local import socket: other apps (Nagare...) hand over files on disk
   import_client.py     stdlib-only client of that socket (+ small CLI), copyable by other apps
   waveform.py          asynchronous waveform peaks for the editor (ffmpeg)
   tray.py              system tray icon, close to tray, --minimized start
-  autostart.py         XDG autostart entry (no Qt; also a small CLI used by install.sh)
+  autostart.py         start at login: XDG entry / Run key / LaunchAgent (no Qt; small CLI)
   i18n.py              tr(), language selection, JSON catalogs
   locales/<lang>/      translations, one flat JSON file per area
   ui/
@@ -101,7 +104,10 @@ python3 -m soundboard [--minimized] [soundpad://sound/url/<url> | <http(s) url>]
 If an instance is already running, the new process connects to the local socket
 `$XDG_RUNTIME_DIR/soundboard-single-instance` (per user, mode 0700; only without a usable
 `XDG_RUNTIME_DIR` the bare name, which Qt puts in the shared temp dir) and sends one
-newline-terminated message: `show`, `open <uri>` or `ping`. Then it exits. The running instance shows its window and imports the link.
+newline-terminated message: `show`, `open <uri>`, `ping` or `quit`. Then it exits.
+`python3 -m soundboard --quit` sends `quit` (the running instance quits normally, as from the
+tray) and exits at once without a GUI, also when nothing runs; the Windows installer and
+uninstaller use it before replacing files. The running instance shows its window and imports the link.
 If no instance answers, the process takes an exclusive `flock` on
 `$XDG_RUNTIME_DIR/soundboard-single-instance.lock`. A launch that finds the lock taken (an
 instance is still starting) keeps retrying the socket for up to 15 s instead of starting a
@@ -249,6 +255,95 @@ Failures are bounded: sink creation and link creation have retry limits, and err
 once through the `error` signal. The helper processes (`pactl`, `pw-link`, `pw-dump`) run with
 `LC_ALL=C`, because some of their messages are parsed (e.g. `pw-link`'s "File exists" for a link
 that is already there) and would otherwise be translated.
+
+## Windows and macOS
+
+The same code runs on the three systems; `platform_support.py` is the only module that knows
+which one it is (`IS_LINUX`, `IS_WINDOWS`, `IS_MACOS`) and where things live. `app.build()`
+picks the components:
+
+| | Linux | Windows | macOS |
+|---|---|---|---|
+| Mic output (`_make_router`) | `PipeWireRouter` | `DeviceRouter` | `DeviceRouter` |
+| Hotkeys (`_make_hotkeys`) | `HotkeyController` (KDE) | `NativeHotkeyController` (`RegisterHotKey`) | `NativeHotkeyController` (Carbon) |
+| Qt audio backend | `pulseaudio` (forced) | WASAPI (Qt default) | CoreAudio (Qt default) |
+| Config folder | `$XDG_CONFIG_HOME` or `~/.config` | `%APPDATA%` | `~/Library/Application Support` |
+| Single-instance / import socket | `$XDG_RUNTIME_DIR` | per-user named pipes | `$TMPDIR` (per user, 0700) |
+| Instance lock | `flock` | `msvcrt.locking` | `flock` |
+| Start at login | `~/.config/autostart/soundboard.desktop` | `HKCU\…\Run\PoundSad` | `~/Library/LaunchAgents/io.github.leoome.poundsad.plist` |
+| ffmpeg | from the system | bundled (`<bundle>/ffmpeg/`) | bundled |
+| Restart | `os.execv` (same PID) | new process, then quit | `os.execv` (from source) / new process (app) |
+
+`XDG_CONFIG_HOME` (and `XDG_RUNTIME_DIR` on macOS) still override the paths everywhere, so the
+tests can isolate them.
+
+### Virtual cable (`device_router.py`)
+
+Windows and macOS have no equivalent of PipeWire's links: an app cannot add audio to another
+app's microphone stream, and a new input device needs a driver (kernel driver on Windows, HAL
+plug-in on macOS). PoundSad installs none. Instead:
+
+- The *mic copy* of a voice goes to an **output device**, normally the playback side of a virtual
+  cable the user installed (VB-CABLE `CABLE Input`, Voicemeeter, BlackHole, Loopback). The
+  recording apps use the cable's recording side as their microphone.
+- `Settings.mic_source` holds that output's `QAudioDevice` id there. `None` means automatic: the
+  first device whose description matches `KNOWN_CABLES` (most specific first).
+- The router publishes the resolved id with `device_changed`, and `app.build()` connects it to
+  `AudioEngine.set_mic_device()`. A chosen device that disappears resolves to `None`, so the mic
+  copy stops; it never falls back to another output (that would be the user's speakers).
+- **Passthrough** (`Settings.mic_passthrough`): the real microphone is copied into the same cable
+  by `_Passthrough`, a `QAudioSource` → `QAudioSink` pump in its own `QThread` (20 ms capture
+  buffer, 80 ms playback buffer, the oldest audio dropped beyond that), so apps that record from
+  the cable hear the voice and the sounds together. Mono and stereo are converted with `array`
+  slicing. The cables' recording sides are never offered as the microphone (feedback). On
+  macOS the microphone permission is requested once (`QMicrophonePermission`; the bundle
+  declares `NSMicrophoneUsageDescription`), and a refusal is reported instead of recording
+  silence.
+- The router keeps the `PipeWireRouter` API that the UI uses, with `kind = "device"`.
+  `OutputController.is_cable_mode()` switches the texts (Settings: *Virtual cable* and *Your
+  voice* instead of *Recording source*; statuses such as *No virtual cable*).
+
+### Native global shortcuts (`hotkeys_native.py`)
+
+`NativeHotkeyController` has the public API of the KDE `HotkeyController` (same signals,
+action ids and engine calls) and syncs the Library through a `_Backend`:
+
+- **Windows:** `RegisterHotKey` (with `MOD_NOREPEAT`) on a dedicated thread with its own message
+  loop, because a hotkey belongs to the thread that registered it. The GUI thread sends commands
+  and waits at most 1 s for each; a registration that completes after the timeout is undone.
+  Error 1409 means the key is taken by another app. Characters go through `VkKeyScanW` (layout
+  aware).
+- **macOS:** Carbon `RegisterEventHotKey` and an application event handler, delivered by Qt's
+  Cocoa loop on the main thread; no Accessibility permission is needed. Carbon lets several apps
+  share a key, so a temporary exclusive registration is tried first and a taken key is never
+  shadowed (the same rule as on KDE). Qt swaps the modifiers on macOS: `Ctrl` is Command (⌘),
+  `Meta` is Control (⌃). Characters go through the current keyboard layout (`UCKeyTranslate`),
+  with the US table as fallback. Shortcuts with only Option/Shift are refused on macOS 15.0–15.1
+  with an explicit message.
+- While a key is being captured, every key is released so it reaches the capture widget, and
+  taken back afterwards (15 s safety timeout, as on KDE). `binding_problem(hotkey)` explains why a
+  key can't be used (taken, no such key, refused by macOS); `HotkeyBridge.check()` shows it.
+
+### Other differences
+
+- **macOS file-open events.** `soundpad://` links (`CFBundleURLTypes`) and files dropped on the
+  Dock icon arrive as `QFileOpenEvent`, also before the window exists. `_FileOpenFilter` queues
+  them until `launch()` is done; a link that started the app is handled like a command-line link.
+  Clicking the Dock icon while the window is hidden shows it again.
+- **Helper programs.** ffmpeg is always `platform_support.ffmpeg_exe()` (the bundled copy in the
+  installers). `subprocess` calls of it pass `no_window_kwargs()`, so a windowed Windows app
+  does not flash a console (QProcess needs nothing).
+- **Windows.** The single-instance and import servers use `QLocalServer.UserAccessOption`
+  (the pipe's ACL admits only this user); named pipes are machine wide, so their names carry the
+  user name. `commitDataRequest` flushes the config at logout. The app sets its own
+  AppUserModelID (taskbar grouping, notifications).
+- **Smoke test.** `SOUNDBOARD_SMOKE_TEST=1` builds everything with a temporary config, runs
+  `ffmpeg -version`, checks that ffmpeg has every filter of the editor's chain
+  (`SMOKE_FILTERS`; rubberband is reported, not required), and prints `SMOKE OK …` (also into `$SOUNDBOARD_SMOKE_TEST_OUT`, since a
+  windowed Windows exe has no stdout) or `SMOKE FAIL …`. The installers' CI runs it on the
+  frozen app.
+- **Packaging.** PyInstaller bundles, the Inno Setup script and the DMG script are in
+  `packaging/desktop/` (see its README).
 
 ## Global shortcuts (`hotkeys.py`)
 
@@ -426,7 +521,11 @@ specified in [IMPORT_PROTOCOL.md](IMPORT_PROTOCOL.md); this section covers the i
 
 ## Tests
 
-`tests/run_all.sh` runs every script in `tests/`. Each script prints `PASS`/`FAIL` lines and an
+`tests/run_all.sh` runs every script in `tests/`. On GitHub, `.github/workflows/tests.yml` runs
+the tests that need no PipeWire or KDE on Ubuntu (offscreen, under `dbus-run-session`), and on
+Windows and macOS the portable tests plus `test_native_backends.py`, which exercises the real
+system backends there (it skips on Linux). `nagare.yml` runs the Nagare integration test and
+`desktop.yml` builds and tests the installers. Each script prints `PASS`/`FAIL` lines and an
 `N/M passed` summary.
 
 - UI tests (`test_ui_clicks`, `test_editor_ui`, `test_tray_autostart`, …) run with

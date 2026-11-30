@@ -2,7 +2,7 @@
 
 # PoundSad
 
-**A low-latency soundboard for Linux that plays sounds into your microphone, without a virtual microphone.**
+**A low-latency soundboard that plays sounds into your microphone. On Linux it needs no virtual microphone; Windows and macOS builds are [experimental](#en-windows-macos).**
 
 [🇬🇧 English](#english) · [🇮🇹 Italiano](#italiano)
 
@@ -81,6 +81,20 @@ There are packages for Ubuntu 24.04+, Debian 13+, Fedora 43+ (also Fedora Atomic
 | Arch Linux | `sudo pacman -U poundsad-*.pkg.tar.zst` |
 
 Then start PoundSad from the application menu, or with `poundsad`. To build the packages yourself, run `packaging/build.sh` (needs podman). Details are in [packaging/README.md](packaging/README.md).
+
+<a id="en-windows-macos"></a>
+
+#### Windows and macOS (experimental)
+
+There is an installer for Windows 10/11 (x64, `PoundSad-<version>-windows-x64-setup.exe`) and a disk image for macOS (`PoundSad-<version>-macos-<arm64|x86_64>.dmg`). They bundle Python, Qt and ffmpeg, and install **no driver**. How to build them is in [packaging/desktop/README.md](packaging/desktop/README.md).
+
+What is different from Linux:
+
+- **Microphone.** Windows and macOS don't let an app add audio to another app's microphone, and only a driver can create a new microphone. So PoundSad plays the "mic copy" of the sounds into a **virtual audio cable** you install yourself, for free: [VB-CABLE](https://vb-audio.com/Cable/) on Windows, [BlackHole](https://existential.audio/blackhole/) on macOS (Voicemeeter and Loopback work too). PoundSad finds the cable by itself. In Discord, choose the cable's recording side (`CABLE Output`, `BlackHole 2ch`) as the microphone, and in PoundSad choose your real microphone under **Your voice**: it is mixed into the cable, so the others hear you and the sounds together. Without a cable, everything else works. OBS needs no cable: add PoundSad with *Application Audio Capture*.
+- **Global shortcuts** use the system API (`RegisterHotKey` on Windows, Carbon hot keys on macOS). No KDE is needed. A key that another app already holds is reported in the shortcut's status.
+- **Start at login** is a `Run` registry entry (Windows) or a LaunchAgent (macOS). `soundpad://` links work after installation (on Windows the installer registers them).
+- **Editor.** Pitch and speed use ffmpeg's `asetrate`+`atempo` instead of rubberband (the bundled ffmpeg builds don't include it): it works, with a little less quality.
+- The installers are not signed yet. Windows SmartScreen asks for confirmation (*More info → Run anyway*). On macOS, right-click the app and choose *Open* the first time.
 
 The rest of this section installs from source.
 
@@ -247,7 +261,8 @@ More details for contributors: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ### Limitations
 
-- Global shortcuts are KDE-only. There is no fallback for GNOME or the XDG GlobalShortcuts portal yet.
+- On Linux, global shortcuts are KDE-only. There is no fallback for GNOME or the XDG GlobalShortcuts portal yet.
+- Windows and macOS: playing into the microphone needs a virtual audio cable (see [Windows and macOS](#en-windows-macos)). These builds are new and have had little testing.
 - Tested only on KDE Plasma 6 / Wayland / Bazzite. X11 and other desktops are untested.
 - Requires pipewire-pulse (`pactl`). A pure PulseAudio system is not supported.
 - `install.sh` and the autostart entry run `python3 -m soundboard` from the cloned folder, with the system `python3` unless `PYTHON=` (install) or a venv (autostart) says otherwise. There is no package yet.
@@ -336,7 +351,7 @@ PoundSad is an independent project. It is not affiliated with or endorsed by any
 
 ## 🇮🇹 Italiano
 
-**Una soundboard a bassa latenza per Linux che riproduce i suoni nel microfono, senza microfono virtuale.**
+**Una soundboard a bassa latenza che riproduce i suoni nel microfono. Su Linux non serve un microfono virtuale; le versioni per Windows e macOS sono [sperimentali](#it-windows-macos).**
 
 PoundSad è un'app desktop PySide6 per PipeWire. I tuoi amici su Discord sentono i suoni mescolati alla tua voce. Tieni i filtri del microfono (per esempio Easy Effects) e non devi cambiare nessuna impostazione nelle app vocali.
 
@@ -405,6 +420,20 @@ Ci sono pacchetti per Ubuntu 24.04+, Debian 13+, Fedora 43+ (anche Fedora Atomic
 | Arch Linux | `sudo pacman -U poundsad-*.pkg.tar.zst` |
 
 Poi avvia PoundSad dal menu delle applicazioni, oppure con `poundsad`. Per costruire i pacchetti da solo, lancia `packaging/build.sh` (serve podman). I dettagli sono in [packaging/README.md](packaging/README.md) (in inglese).
+
+<a id="it-windows-macos"></a>
+
+#### Windows e macOS (sperimentale)
+
+C'è un programma di installazione per Windows 10/11 (x64, `PoundSad-<versione>-windows-x64-setup.exe`) e un'immagine disco per macOS (`PoundSad-<versione>-macos-<arm64|x86_64>.dmg`). Contengono già Python, Qt e ffmpeg, e **non installano nessun driver**. Come costruirli è spiegato in [packaging/desktop/README.md](packaging/desktop/README.md) (in inglese).
+
+Cosa cambia rispetto a Linux:
+
+- **Microfono.** Windows e macOS non permettono a un'app di aggiungere audio al microfono di un'altra app, e solo un driver può creare un nuovo microfono. Per questo PoundSad riproduce la "copia per il microfono" dei suoni in un **cavo audio virtuale** che installi tu, gratis: [VB-CABLE](https://vb-audio.com/Cable/) su Windows, [BlackHole](https://existential.audio/blackhole/) su macOS (funzionano anche Voicemeeter e Loopback). PoundSad trova il cavo da solo. In Discord scegli come microfono il lato di registrazione del cavo (`CABLE Output`, `BlackHole 2ch`) e in PoundSad scegli il tuo microfono vero in **La tua voce**: viene mescolato nel cavo, così gli altri sentono te e i suoni insieme. Senza cavo tutto il resto funziona. Per OBS il cavo non serve: aggiungi PoundSad con *Cattura audio applicazione*.
+- Le **scorciatoie globali** usano le funzioni del sistema (`RegisterHotKey` su Windows, gli hot key Carbon su macOS). KDE non serve. Se un tasto è già preso da un'altra app, lo stato della scorciatoia lo segnala.
+- L'**avvio all'accesso** è una voce `Run` nel registro (Windows) o un LaunchAgent (macOS). I link `soundpad://` funzionano dopo l'installazione (su Windows li registra l'installer).
+- **Editor.** Tono e velocità usano `asetrate`+`atempo` di ffmpeg invece di rubberband (le build di ffmpeg incluse non lo hanno): funzionano, con una qualità un po' più bassa.
+- Gli installer non sono ancora firmati. Windows SmartScreen chiede conferma (*Ulteriori informazioni → Esegui comunque*). Su macOS, la prima volta fai clic destro sull'app e scegli *Apri*.
 
 Il resto di questa sezione installa dai sorgenti.
 
@@ -571,7 +600,8 @@ Altri dettagli per chi contribuisce: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md
 
 ### Limiti
 
-- Le scorciatoie globali funzionano solo con KDE. Non c'è ancora un'alternativa per GNOME o per il portale XDG GlobalShortcuts.
+- Su Linux le scorciatoie globali funzionano solo con KDE. Non c'è ancora un'alternativa per GNOME o per il portale XDG GlobalShortcuts.
+- Windows e macOS: per riprodurre nel microfono serve un cavo audio virtuale (vedi [Windows e macOS](#it-windows-macos)). Queste versioni sono nuove e poco provate.
 - Provato solo su KDE Plasma 6 / Wayland / Bazzite. X11 e gli altri desktop non sono stati provati.
 - Serve pipewire-pulse (`pactl`). Un sistema con solo PulseAudio non è supportato.
 - `install.sh` e la voce di avvio automatico eseguono `python3 -m soundboard` dalla cartella clonata, con il `python3` di sistema salvo `PYTHON=` (installazione) o un venv (avvio automatico). Non c'è ancora un pacchetto.

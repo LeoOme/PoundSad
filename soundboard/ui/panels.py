@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import sys
 from pathlib import Path
 
 from PySide6.QtCore import QLocale, QObject, QRectF, QSize, Qt, QTimer, QUrl, Signal
@@ -66,10 +67,20 @@ def play_mode_labels() -> dict[str, str]:
     return {"overlap": tr("Overlap"), "restart": tr("Restart"), "stop": tr("Play/stop")}
 
 
-def mic_hint() -> str:
+def mic_hint(cable_mode: bool = False) -> str:
+    if cable_mode:
+        return tr("Sounds are played into a virtual audio cable (for example the free VB-CABLE "
+                  "on Windows or BlackHole on macOS). In Discord, OBS and similar apps choose the "
+                  "cable's recording side (e.g. “CABLE Output”) as the microphone. To keep your "
+                  "voice, choose your real microphone under “Your voice”: it is mixed into the "
+                  "cable too.")
     return tr("Choose the source your apps record from (Discord, OBS, …), e.g. "
               "“Easy Effects Source” to keep your filters. Sounds are added to the audio "
               "those apps receive, with no virtual microphone to select.")
+
+
+CABLE_HELP_URL = "https://vb-audio.com/Cable/"
+CABLE_HELP_URL_MAC = "https://existential.audio/blackhole/"
 
 
 
@@ -93,10 +104,17 @@ class OutputController(QObject):
             getattr(router, sig).connect(self.changed)
         router.clients_changed.connect(self.changed)
         router.sink_ready_changed.connect(lambda _ok: self.changed.emit())
+        if self.is_cable_mode():
+            router.passthrough_changed.connect(self.changed)
+            self._media.audioInputsChanged.connect(self.devicesChanged)
 
     @property
     def settings(self):
         return self.library.settings
+
+    def is_cable_mode(self) -> bool:
+        """Windows/macOS: the mic output is a virtual cable (device_router.py), not PipeWire."""
+        return getattr(self.router, "kind", "") == "device"
 
     # --- devices
     def output_devices(self) -> list[tuple[str | None, str]]:
@@ -126,12 +144,67 @@ class OutputController(QObject):
 
     def source_label(self, name: str | None = None) -> str:
         name = self.settings.mic_source if name is None else name
+        if not name and self.is_cable_mode():
+            label = self._router_call("device_label")
+            return tr("Automatic ({device})", device=label) if label else tr("No virtual cable")
         if not name:
             return tr("No source")
         for src in self.sources():
             if src.name == name:
                 return src.description or src.name
         return tr("{name} (unavailable)", name=name)
+
+    def source_choices(self) -> list[tuple[str | None, str, str]]:
+        """(value, label, tooltip) for the source combo and menu, current value included even
+        when unavailable. Cable mode starts with "Automatic" (None)."""
+        cur = self.settings.mic_source
+        out: list[tuple[str | None, str, str]] = []
+        if self.is_cable_mode():
+            label = self._router_call("device_label") if not cur else None
+            out.append((None, tr("Automatic ({device})", device=label) if label else tr("Automatic"),
+                        tr("Use the first virtual cable found")))
+        names = set()
+        for src in self.sources():
+            names.add(src.name)
+            out.append((src.name, src.description or src.name, src.name))
+        if cur and cur not in names:
+            out.append((cur, tr("{name} (unavailable)", name=cur), cur))
+        return out
+
+    def source_tip(self) -> str:
+        if self.is_cable_mode():
+            side = self._router_call("recording_side")
+            if side:
+                return tr("In Discord/OBS choose “{device}” as the microphone", device=side)
+            return tr("No virtual cable found: install one (e.g. VB-CABLE or BlackHole)")
+        return tr("Tip: choose “Easy Effects Source” to keep your filters")
+
+    def mic_available(self) -> bool:
+        """Can "play into microphone" work with the current choice?"""
+        if self.is_cable_mode():
+            return bool(self._router_call("is_sink_ready"))
+        return bool(self.settings.mic_source)
+
+    def passthrough_choices(self) -> list[tuple[str | None, str]]:
+        cur = self.settings.mic_passthrough
+        out: list[tuple[str | None, str]] = [(None, tr("Don't mix my microphone"))]
+        ids = set()
+        for src in self._router_call("list_inputs") or []:
+            ids.add(src.name)
+            out.append((src.name, src.description or src.name))
+        if cur and cur not in ids:
+            out.append((cur, tr("{name} (unavailable)", name=cur)))
+        return out
+
+    def set_mic_passthrough(self, dev_id: str | None) -> None:
+        self.library.update_settings(mic_passthrough=dev_id)
+
+    def _router_call(self, name: str, *args):
+        try:
+            fn = getattr(self.router, name, None)
+            return fn(*args) if fn is not None else None
+        except Exception:
+            return None
 
     # --- actions
     def _sync_router(self) -> None:
@@ -154,7 +227,7 @@ class OutputController(QObject):
 
     def set_mic_enabled(self, on: bool) -> None:
         fields = {"mic_enabled": bool(on)}
-        if on and not self.settings.mic_source:
+        if on and not self.settings.mic_source and not self.is_cable_mode():  # cable: automatic
             srcs = self.sources()
             pick = next((s for s in srcs if "easyeffects" in s.name.lower()), None) or (srcs[0] if srcs else None)
             if pick is not None:
@@ -195,6 +268,8 @@ class OutputController(QObject):
         if not s.mic_enabled:
             return (tr("Off"), "off",
                     tr("Turn on “Play into microphone” so the people listening to you hear the sounds."))
+        if self.is_cable_mode():
+            return self._cable_status()
         try:
             ready = self.router.is_sink_ready()
         except Exception:
@@ -215,6 +290,30 @@ class OutputController(QObject):
         return (tr("No app is recording"), "idle",
                 tr("No app is recording from {source}.\nAs soon as an app (e.g. Discord) uses this source, "
                    "it will receive the sounds too.", source=src))
+
+
+    def _cable_status(self) -> tuple[str, str, str]:
+        s = self.settings
+        label = self._router_call("device_label")
+        if not label:
+            if s.mic_source:
+                return (tr("Cable not connected"), "warn",
+                        tr("The chosen device ({name}) isn't available. Connect it or choose "
+                           "another one.", name=self.source_label()))
+            return (tr("No virtual cable"), "warn",
+                    tr("Windows and macOS can't add sounds to your microphone by themselves.\n"
+                       "Install a free virtual audio cable (VB-CABLE on Windows, BlackHole on "
+                       "macOS): it is found automatically.\nOBS doesn't need it: add PoundSad "
+                       "with “Application Audio Capture”."))
+        side = self._router_call("recording_side") or label
+        state = self._router_call("passthrough_state") or (False, None)
+        running, error = state
+        if s.mic_passthrough and error:
+            return (tr("Your voice isn't mixed"), "warn", error)
+        voice = (tr("Your voice is mixed in too.") if s.mic_passthrough and running
+                 else tr("Your voice is not mixed in (“Your voice”: off)."))
+        return (tr("Into: {device}", device=label), "ok",
+                tr("In Discord/OBS choose “{device}” as the microphone.", device=side) + "\n" + voice)
 
 
 # --- Detail panel --------------------------------------------------------------
@@ -755,7 +854,8 @@ class DetailPanel(QFrame):
             self._hk_notice.set_notice(
                 tr("Global shortcuts are not available on this system"), None,
                 tr("The KDE global shortcuts service can't be reached. Assigned shortcuts "
-                   "are saved and will work as soon as it's available."))
+                   "are saved and will work as soon as it's available.") if hk.is_kde()
+                else hk.unavailable_text())
         elif not hk.enabled():
             self._hk_notice.set_notice(tr("Global shortcuts are off"), tr("Turn on"),
                                        tr("Global shortcuts are turned off for all sounds."))
@@ -1210,15 +1310,30 @@ class SettingsPage(QFrame):
                     tr("Let the people listening to you on Discord, OBS and similar apps hear the sounds."))
         self.mic_switch = ToggleSwitch(tr("Play into microphone"))
         mic.body.addWidget(self.mic_switch)
+        cable = controller.is_cable_mode()
         self.mic_combo = QComboBox()
         self.mic_combo.setMinimumWidth(200)
-        self.mic_combo.setToolTip(mic_hint())
-        mic.body.addLayout(_row(tr("Recording source"), self.mic_combo))
-        hint = QLabel(mic_hint())
+        self.mic_combo.setToolTip(mic_hint(cable))
+        mic.body.addLayout(_row(tr("Virtual cable") if cable else tr("Recording source"), self.mic_combo))
+        self.voice_combo: QComboBox | None = None
+        if cable:   # Windows/macOS: the real microphone mixed into the cable
+            self.voice_combo = QComboBox()
+            self.voice_combo.setMinimumWidth(200)
+            self.voice_combo.setToolTip(tr("Your real microphone, mixed into the cable so the apps "
+                                           "hear your voice and the sounds together"))
+            mic.body.addLayout(_row(tr("Your voice"), self.voice_combo))
+        hint = QLabel(mic_hint(cable))
         hint.setObjectName("hint")
         hint.setWordWrap(True)
         hint.setContentsMargins(162, 0, 0, 0)
         mic.body.addWidget(hint)
+        if cable:
+            url = CABLE_HELP_URL_MAC if sys.platform == "darwin" else CABLE_HELP_URL
+            get = QLabel(f'<a href="{url}">{tr("Get a free virtual cable")}</a>')
+            get.setObjectName("hint")
+            get.setOpenExternalLinks(True)
+            get.setContentsMargins(162, 0, 0, 0)
+            mic.body.addWidget(get)
         self.mic_vol = VolumeSlider()
         self.mic_pct = QLabel()
         self.mic_pct.setObjectName("percent")
@@ -1272,7 +1387,10 @@ class SettingsPage(QFrame):
             lambda key: self._hk.check(key, ("settings", "hotkey_stop_all")))
         keys.body.addWidget(self.hk_stop_all)
         h4 = QLabel(tr("They also work when the soundboard is not in the foreground (for example "
-                       "in a game). You can also find them in System Settings → Shortcuts."))
+                       "in a game). You can also find them in System Settings → Shortcuts.")
+                    if self._hk.is_kde() else
+                    tr("They also work when the soundboard is not in the foreground (for example "
+                       "in a game)."))
         h4.setObjectName("hint")
         h4.setContentsMargins(162, 0, 0, 0)
         h4.setWordWrap(True)
@@ -1331,6 +1449,9 @@ class SettingsPage(QFrame):
         self.monitor_combo.activated.connect(
             lambda i: c.set_monitor_device(self.monitor_combo.itemData(i)))
         self.mic_combo.activated.connect(lambda i: c.set_mic_source(self.mic_combo.itemData(i)))
+        if self.voice_combo is not None:
+            self.voice_combo.activated.connect(
+                lambda i: c.set_mic_passthrough(self.voice_combo.itemData(i)))
         self.other_seg.valueChanged.connect(c.set_other_policy)
         self.same_seg.valueChanged.connect(c.set_same_policy)
         self.dl_change.clicked.connect(self._choose_download_dir)
@@ -1390,16 +1511,18 @@ class SettingsPage(QFrame):
 
         self.mic_combo.blockSignals(True)
         self.mic_combo.clear()
-        found = False
-        for src in self._c.sources():
-            self.mic_combo.addItem(src.description or src.name, src.name)
-            self.mic_combo.setItemData(self.mic_combo.count() - 1, src.name, Qt.ToolTipRole)
-            found = found or src.name == s.mic_source
-        if not found and s.mic_source:
-            self.mic_combo.addItem(tr("{name} (unavailable)", name=s.mic_source), s.mic_source)
+        for value, label, tip in self._c.source_choices():
+            self.mic_combo.addItem(label, value)
+            self.mic_combo.setItemData(self.mic_combo.count() - 1, tip, Qt.ToolTipRole)
         if self.mic_combo.count() == 0:
             self.mic_combo.addItem(tr("No sources found"), None)
         self.mic_combo.blockSignals(False)
+        if self.voice_combo is not None:
+            self.voice_combo.blockSignals(True)
+            self.voice_combo.clear()
+            for value, label in self._c.passthrough_choices():
+                self.voice_combo.addItem(label, value)
+            self.voice_combo.blockSignals(False)
         self.sync()
 
     def sync(self) -> None:
@@ -1419,6 +1542,12 @@ class SettingsPage(QFrame):
         i = self.mic_combo.findData(s.mic_source)
         if i >= 0:
             self.mic_combo.setCurrentIndex(i)
+        if self.voice_combo is not None:
+            i = self.voice_combo.findData(s.mic_passthrough)
+            if i >= 0:
+                self.voice_combo.blockSignals(True)
+                self.voice_combo.setCurrentIndex(i)
+                self.voice_combo.blockSignals(False)
         for w in (self.monitor_switch, self.mic_switch, self.monitor_vol, self.mic_vol,
                   self.monitor_combo, self.mic_combo):
             w.blockSignals(False)
