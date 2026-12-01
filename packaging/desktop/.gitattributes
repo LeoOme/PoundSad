@@ -2,3 +2,5 @@
 licenses/*.txt -text
 # Shell scripts keep LF line ends on every checkout
 *.sh text eol=lf
+# The build server's version lists: copied byte for byte into the ffmpeg source archive
+ffmpeg-macos/*.txt -text

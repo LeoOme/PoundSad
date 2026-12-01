@@ -203,6 +203,44 @@ issues). All findings verified in the code and fixed, each with tests on fakes
   stays a verdict.
 - Checked: `tests/run_all.sh` 22/22 with PoundSad closed, incl. Nagare integration 18/18 (v1.2.0).
 
+## Review of the installer files (2026-12-01)
+
+Review of `packaging/desktop/` (Inno Setup script, DMG script, `build.py`, requirements,
+`desktop.yml`): seven minor findings, six fixed in `0dc9a71` after a clean-context review of the
+fixes (it caught one bug, fixed before the commit):
+
+- Windows installer, start at login: an upgrade turned it back on after the user had switched
+  it off in the app. The checkbox now shows the current setting and unchecking it removes the
+  `Run` value. Silent installs follow `/TASKS` (also for the `soundpad://` handler: the page
+  presets ran in silent mode too and overrode it);
+- Windows installer, closing PoundSad: it asks the app to quit (`--quit`) and, if it is still
+  open after 10 s (an unsaved-changes question), asks the user to answer and Retry or Cancel.
+  Only a silent install or uninstall ends it;
+- macOS: every bundled Mach-O file is signed, ffmpeg included, without entitlements;
+- `build.py`: the smoke test expects a bundled ffmpeg exactly when the build bundled one;
+- build dependencies: `requirements.in` (direct pins) → `requirements.txt` (universal lock with
+  hashes, `uv pip compile --universal --generate-hashes`);
+- `desktop.yml`: `softprops/action-gh-release` pinned to a commit; the macOS signing keychain and
+  keys are deleted right after the build.
+- Checked: `desktop.yml` on the work branch (Windows x64, macOS arm64 and x86_64: build, silent
+  install with `/TASKS=startatlogin,urlhandler`, smoke test) and CI on `main` after the merge
+  (Tests, Nagare, Dependabot) all green.
+
+The seventh finding: the macOS ffmpeg is GPL-3.0 and only a link to upstream pointed to its
+source. Decision (user, 2026-12-01): attach the complete source to every release.
+- `packaging/desktop/ffmpeg_sources.py` builds `ffmpeg-9.1-macos-sources.tar` (about 300 MB,
+  reproducible): FFmpeg 9.1, the 32 libraries linked into it (the build server's
+  `versions.txt`, kept in `packaging/desktop/ffmpeg-macos/`, plus libogg), Martin Riedl's build
+  scripts at commit `78d7b7d`, rav1e's Rust crates (`cargo vendor --locked`), README and
+  `SHA256SUMS`. Release tarballs are pinned by SHA-256, forge-generated archives by a digest of
+  their content (forges may recompress them).
+- x264 has no releases and the binary doesn't record its commit: pinned to x264's master head
+  at the build date, `0480cb05` (unchanged from 2025-09-10 until after the builds).
+- `desktop.yml`: a Linux job builds the archive on every run; the release job needs it and
+  attaches it. The app's `THIRD_PARTY.txt` links `releases/download/v<version>/<archive>`.
+- Tests: `tests/test_ffmpeg_sources.py` (offline; pins vs the version lists, digests, mirrors,
+  a reproducible archive), in `run_all.sh` and the Linux CI job.
+
 ## Status — merged; not released
 
 - **Verified:**
@@ -211,8 +249,8 @@ issues). All findings verified in the code and fixed, each with tests on fakes
   - [x] `tests/run_all.sh` on `main` after the merge, PoundSad closed: 22/22 scripts green, incl.
         Nagare integration 18/18 against both Nagare v1.2.0 and main (2026-11-30);
   - [x] review before merge limited to workflows, import protocol, config and docs;
-        `hotkeys_native.py` and `device_router.py` reviewed afterwards (section above). The
-        installer files (`packaging/desktop/`) were not reviewed line by line.
+        `hotkeys_native.py` and `device_router.py`, then the installer files, reviewed
+        afterwards (sections above).
 - **Open:**
   - [ ] on real Windows/macOS hardware (CI runners have no sound card):
     - sounds reaching a virtual cable;
@@ -220,6 +258,13 @@ issues). All findings verified in the code and fixed, each with tests on fakes
     - the passthrough restarting by itself after sleep/resume or a driver reset, and the 3 s
       no-audio threshold giving no false alarms;
     - a physical hotkey press;
+    - Windows installer: an upgrade over an installed PoundSad (start-at-login checkbox) and
+      the unsaved-changes path when it closes the app;
+  - [ ] the first `desktop.yml` run of the ffmpeg source archive (real downloads, cargo
+        vendor) on a work branch;
+  - [ ] keep each release's source archive as long as its .dmg files are downloadable;
+  - [ ] the Windows ffmpeg (LGPL-3.0) has the same source obligation and only links upstream
+        (BtbN's changing build scripts): no archive yet, to decide (review 2026-12-01);
   - [ ] Nagare's copy of `import_client.py` to be updated once the port is released: announce it
         on github.com/ilkebabbaro/nagare;
   - [ ] release: version bump and dated CHANGELOG section, only on the user's explicit

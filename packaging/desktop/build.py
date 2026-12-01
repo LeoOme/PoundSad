@@ -68,7 +68,7 @@ def build_ffmpeg(build: Path, target: str | None) -> Path | None:
         return None
     step(f"ffmpeg ({target})")
     dest = build / f"ffmpeg-{target}"
-    fetch_ffmpeg.fetch(target, dest, (build / "cache").resolve())
+    fetch_ffmpeg.fetch(target, dest, (build / "cache").resolve(), app_version=version())
     return dest
 
 

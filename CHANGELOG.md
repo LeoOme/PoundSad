@@ -21,6 +21,12 @@ and versions follow [Semantic Versioning](https://semver.org/).
   - Start at login (`Run` registry value, LaunchAgent), `soundpad://` links, files dropped on the
     Dock icon, the import socket for Nagare (a per-user named pipe on Windows).
   - Pitch and speed use `asetrate`+`atempo` there: the bundled ffmpeg builds have no rubberband.
+  - Installers: on an upgrade the Windows installer keeps the start-at-login setting, and asks a
+    running PoundSad to quit instead of ending it (it waits for an unsaved-changes question).
+    The macOS app signs its bundled ffmpeg too.
+  - The ffmpeg in the macOS builds is GPL: every release carries its complete source code
+    (`ffmpeg-9.1-macos-sources.tar`: FFmpeg, every library linked into it, the build scripts),
+    and the app's `ffmpeg/THIRD_PARTY.txt` links it.
 - `--quit` asks a running PoundSad to quit normally (the Windows installer uses it).
 - CI: the test suite on Ubuntu, plus the real system backends on Windows and macOS Intel
   (`.github/workflows/tests.yml`) and, weekly, on macOS Apple silicon

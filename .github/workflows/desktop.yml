@@ -1,6 +1,6 @@
 # Windows and macOS installers (packaging/desktop/). Builds on demand, for v* tags and for work
-# branches that change the packaging; a tag also attaches the installers to its GitHub Release.
-# Linux packages: packaging/build.sh.
+# branches that change the packaging; a tag also attaches the installers, and the source code of
+# the GPL ffmpeg in the macOS builds, to its GitHub Release. Linux packages: packaging/build.sh.
 name: Desktop installers
 
 on:
@@ -140,10 +140,51 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+  # The complete source code of the GPL ffmpeg bundled with the macOS builds
+  # (packaging/desktop/ffmpeg_sources.py; the apps' THIRD_PARTY.txt links it). The GPL wants it
+  # with every release that ships those builds: the release job needs it.
+  ffmpeg-sources:
+    name: macOS ffmpeg sources
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      PYTHONUNBUFFERED: "1"
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Cache source downloads
+        uses: actions/cache@v6
+        with:
+          path: build/desktop/cache/sources
+          key: ffmpeg-sources-${{ hashFiles('packaging/desktop/ffmpeg_sources.py') }}
+
+      # cargo (preinstalled) collects rav1e's Rust crates from its Cargo.lock
+      - name: Build the source archive
+        run: |
+          cargo --version
+          python packaging/desktop/ffmpeg_sources.py --dest dist
+          cd dist
+          for f in ffmpeg-*-macos-sources.tar; do sha256sum "$f" | tee "$f.sha256"; done
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ffmpeg-sources
+          path: |
+            dist/ffmpeg-*-macos-sources.tar
+            dist/ffmpeg-*-macos-sources.tar.sha256
+          if-no-files-found: error
+          # as long as the installers: re-running only the release job needs both
+          retention-days: 30
+          compression-level: 0
+
   release:
     name: Attach to the release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: build
+    needs: [build, ffmpeg-sources]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -152,6 +193,10 @@ jobs:
         with:
           pattern: installer-*
           merge-multiple: true
+          path: dist
+      - uses: actions/download-artifact@v8
+        with:
+          name: ffmpeg-sources
           path: dist
       - run: ls -l dist
       # Creates the release of the tag, or adds the files to it when it exists already (e.g.

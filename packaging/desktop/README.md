@@ -32,6 +32,8 @@ The macOS minimum is 14 (Sonoma) because the PySide6 6.12 wheels need it
 |---|---|
 | `build.py` | The single entry point: build, smoke test, installer test |
 | `fetch_ffmpeg.py` | Downloads the pinned ffmpeg build and checks its SHA-256 |
+| `ffmpeg_sources.py` | Builds the source archive of the GPL ffmpeg in the macOS builds |
+| `ffmpeg-macos/` | The build server's version list and configure line of each macOS ffmpeg |
 | `make_icons.py` | `data/soundboard.svg` → `poundsad.ico`, `poundsad.icns` (PySide6 only) |
 | `poundsad.spec` | PyInstaller spec, shared by Windows, macOS and a Linux test build |
 | `launcher.py` | PyInstaller entry script (`soundboard.app.main()`) |
@@ -151,8 +153,13 @@ The test fails in any of these cases:
      smoke-tests the copy.
 6. uploads the installer and its `.sha256` file as the artifact `installer-<name>` (kept 30 days).
 
-On a tag, a last job attaches every installer and checksum to the GitHub Release of the tag. It
-creates the release if needed (a tag with a `-` makes a pre-release), or adds the files to an
+A separate Linux job builds the source archive of the macOS ffmpeg with `ffmpeg_sources.py`
+(see [ffmpeg and licenses](#ffmpeg-and-licenses)). It uploads the archive as the artifact
+`ffmpeg-sources` (kept 30 days, like the installers).
+
+On a tag, a last job attaches every installer, the ffmpeg source archive and their checksums to
+the GitHub Release of the tag. It runs only when every build and the source archive succeeded.
+It creates the release if needed (a tag with a `-` makes a pre-release), or adds the files to an
 existing release, for example one that already has the Linux packages.
 
 Optional macOS secrets for Developer ID signing and notarization:
@@ -220,7 +227,8 @@ in the spec turns this off.
 
 PoundSad (MIT) runs ffmpeg as a separate program. Shipping it next to the app is aggregation:
 the MIT license of the app does not change. The ffmpeg license text and a pointer to its source
-code ship with it, in `ffmpeg/THIRD_PARTY.txt`.
+code ship with it, in `ffmpeg/THIRD_PARTY.txt`. For the macOS builds (GPL), that pointer is
+the source archive attached to the release; see below.
 
 | Target | Build | Version | License |
 |---|---|---|---|
@@ -239,6 +247,27 @@ The Windows build is the LGPL variant. It still has every encoder the export nee
 
 No LGPL static build exists for macOS, so the macOS builds are GPL-3.0. They include x264/x265,
 which PoundSad doesn't use.
+
+**Source code of the macOS ffmpeg.** Whoever distributes a GPL program must also make its
+complete source available. A link to upstream isn't enough: if the build server dropped the
+build or changed its scripts, the link would no longer lead to the right code. So every release
+carries `ffmpeg-9.1-macos-sources.tar` (about 300 MB), made by `ffmpeg_sources.py`:
+- FFmpeg 9.1 and the source of each of the 32 libraries linked into it, as downloaded from
+  upstream, each pinned by SHA-256 (forge-generated archives by a digest of their content);
+- Martin Riedl's build scripts, at the commit that made the builds;
+- the Rust crates of rav1e (`cargo vendor --locked`);
+- the build server's version lists (`ffmpeg-macos/`), a README and `SHA256SUMS`.
+
+Both macOS builds come from the same sources, so one archive covers them. x264 has no releases:
+the build scripts download its master branch, and the binary doesn't record the commit. The
+archive has the master commit at the build date (unchanged from September 2025 to after the
+builds). The app's `THIRD_PARTY.txt` links the archive of its own release.
+
+Old releases must keep their source archive while their .dmg files are downloadable.
+
+Not covered yet: the Windows ffmpeg is LGPL-3.0, which builds on the GPLv3 and asks the same
+for its source. Its `THIRD_PARTY.txt` points to the FFmpeg commit and to BtbN's build scripts,
+which change over time; it has no archive of its own (open item in `docs/PLAN.md`).
 
 The binaries are static (macOS: only system libraries, minimum macOS 12). They don't depend on
 the bundled Qt: Qt Multimedia ships its own FFmpeg libraries (LGPL-2.1+).
@@ -297,7 +326,10 @@ complete removal.
   - check the encoders: run `ffmpeg -hide_banner -encoders` on the target system, or read
     `codecs.txt` on the build server;
   - update the table above. The CI cache key follows `fetch_ffmpeg.py`, so CI downloads the new
-    build.
+    build;
+  - for a new macOS build, pin its sources too: the steps are at the top of
+    `ffmpeg_sources.py`, and `tests/test_ffmpeg_sources.py` checks the pins against the build
+    server's version list.
 - **PySide6 / PyInstaller:** update `requirements.in`, then regenerate `requirements.txt` (the
   command is at the top of `requirements.in`). If the PySide6 macOS wheels change
   their minimum macOS, update `MAC_MIN_SYSTEM` in `poundsad.spec`.

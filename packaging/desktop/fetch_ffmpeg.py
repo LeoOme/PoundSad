@@ -12,7 +12,8 @@ Every download is a fixed, versioned release URL pinned to its SHA-256. Nothing 
 ("latest" URLs are never used), so a build always ships the same bytes, or it fails.
 To update a pin: pick the new release, put its URL and hash in ``TARGETS`` (the release pages
 publish the hashes; check them with ``sha256sum``), run this script for each target, and
-update the versions in packaging/desktop/README.md.
+update the versions in packaging/desktop/README.md. A new macOS (GPL) pin also needs its
+sources pinned in ffmpeg_sources.py (see there).
 
 Output (``--dest``):
     ffmpeg(.exe)        the program (executable bit set on macOS/Linux)
@@ -28,6 +29,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import http.client
 import os
 import platform
 import shutil
@@ -41,6 +43,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_CACHE = ROOT / "build" / "desktop" / "cache"
+REPO_URL = "https://github.com/LeoOme/PoundSad"
 
 # License texts, kept in packaging/desktop/licenses/ (from gnu.org; the hashes pin them). The
 # LGPLv3 is "GPLv3 plus additional permissions", so an LGPL program ships both; the bundled
@@ -79,7 +82,8 @@ TARGETS: dict[str, dict] = {
     # stay downloadable (releases back to 7.1, January 2025, still are). These builds are
     # configured with --enable-gpl --enable-version3 (x264/x265 are in), so the binary is
     # GPL-3.0. It is a separate program the app runs, shipped next to it (aggregation): the MIT
-    # app is unaffected, but the GPL text and the source offer below must ship with it.
+    # app is unaffected, but the GPL text and its complete source must ship with it: every
+    # release carries "source_archive" (made by ffmpeg_sources.py, attached by desktop.yml).
     "macos-arm64": {
         "url": "https://ffmpeg.martin-riedl.de/download/macos/arm64/1795207104_9.1/ffmpeg.zip",
         "sha256": "1f66e9a690a7f1c9e60b012379f8869c11818d1797f45b21dbb2f2564ba61ae1",
@@ -90,9 +94,10 @@ TARGETS: dict[str, dict] = {
         "license": "GPL-3.0-or-later",
         "builder": "Martin Riedl's FFmpeg build server (https://ffmpeg.martin-riedl.de), "
                    "macOS arm64 release build 1795207104_9.1",
-        "source": "FFmpeg 9.1: https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz\n"
-                  "  build script and library versions: https://git.martin-riedl.de/ffmpeg/build-script\n"
-                  "  and https://ffmpeg.martin-riedl.de/info/detail/macos/arm64/1795207104_9.1",
+        "source": "upstream: FFmpeg 9.1 https://ffmpeg.org/releases/ffmpeg-9.1.tar.bz2,\n"
+                  "  build scripts https://git.martin-riedl.de/ffmpeg/build-script,\n"
+                  "  library versions https://ffmpeg.martin-riedl.de/info/detail/macos/arm64/1795207104_9.1",
+        "source_archive": "ffmpeg-9.1-macos-sources.tar",
     },
     "macos-x64": {
         "url": "https://ffmpeg.martin-riedl.de/download/macos/amd64/1795212433_9.1/ffmpeg.zip",
@@ -104,9 +109,10 @@ TARGETS: dict[str, dict] = {
         "license": "GPL-3.0-or-later",
         "builder": "Martin Riedl's FFmpeg build server (https://ffmpeg.martin-riedl.de), "
                    "macOS x86_64 release build 1795212433_9.1",
-        "source": "FFmpeg 9.1: https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz\n"
-                  "  build script and library versions: https://git.martin-riedl.de/ffmpeg/build-script\n"
-                  "  and https://ffmpeg.martin-riedl.de/info/detail/macos/amd64/1795212433_9.1",
+        "source": "upstream: FFmpeg 9.1 https://ffmpeg.org/releases/ffmpeg-9.1.tar.bz2,\n"
+                  "  build scripts https://git.martin-riedl.de/ffmpeg/build-script,\n"
+                  "  library versions https://ffmpeg.martin-riedl.de/info/detail/macos/amd64/1795212433_9.1",
+        "source_archive": "ffmpeg-9.1-macos-sources.tar",
     },
 }
 
@@ -130,10 +136,13 @@ def sha256_of(path: Path) -> str:
 
 
 ATTEMPTS = 4
+# A dropped connection: retry. (http.client errors such as IncompleteRead are not OSErrors.)
+NETWORK_ERRORS = (OSError, urllib.error.URLError, http.client.HTTPException)
 
 
 def _fetch_to(url: str, part: Path) -> str:
-    """Download ``url`` into ``part``; -> its SHA-256."""
+    """Download ``url`` into ``part``; -> its SHA-256. A body shorter than its Content-Length
+    (a dropped connection: ``http.client`` doesn't always notice) raises an OSError."""
     req = urllib.request.Request(url, headers={"User-Agent": "poundsad-build"})
     h = hashlib.sha256()
     with urllib.request.urlopen(req, timeout=60) as resp, open(part, "wb") as out:
@@ -148,6 +157,8 @@ def _fetch_to(url: str, part: Path) -> str:
             if pct >= 0 and pct // 10 != last:
                 last = pct // 10
                 print(f"  {pct:3d}%  {done / 1e6:7.1f} MB", flush=True)
+    if total and done != total:
+        raise OSError(f"incomplete download: {done} of {total} bytes")
     return h.hexdigest()
 
 
@@ -165,7 +176,7 @@ def download(url: str, sha256: str, cache: Path) -> Path:
         try:
             got = _fetch_to(url, part)
             break
-        except (OSError, urllib.error.URLError) as exc:     # network hiccup: retry
+        except NETWORK_ERRORS as exc:                       # network hiccup: retry
             part.unlink(missing_ok=True)
             if attempt == ATTEMPTS:
                 raise SystemExit(f"download failed: {url}: {exc}")
@@ -186,7 +197,21 @@ def _write_atomic(path: Path, data: bytes, executable: bool = False) -> None:
     os.replace(tmp, path)
 
 
-def third_party_text(target: str, spec: dict) -> str:
+def source_text(spec: dict, app_version: str | None) -> str:
+    """Where the source code is: the archive attached to the release (GPL builds), then upstream."""
+    archive = spec.get("source_archive")
+    if not archive:
+        return spec["source"]
+    where = (f"{REPO_URL}/releases/download/v{app_version}/{archive}" if app_version
+             else f"{REPO_URL}/releases (the release you downloaded PoundSad from)")
+    return (f"The complete corresponding source code (FFmpeg, every library linked into\n"
+            f"  this program, and the scripts that built it) is the file {archive},\n"
+            f"  attached to the PoundSad release that ships this build:\n"
+            f"  {where}\n"
+            f"  {spec['source']}")
+
+
+def third_party_text(target: str, spec: dict, app_version: str | None = None) -> str:
     return f"""ffmpeg bundled with PoundSad ({target})
 {'=' * (len(target) + 30)}
 
@@ -201,7 +226,7 @@ Download: {spec['url']}
 SHA-256:  {spec['sha256']} (the archive above)
 
 Source code:
-  {spec['source']}
+  {source_text(spec, app_version)}
 
 FFmpeg is a trademark of Fabrice Bellard, originator of the FFmpeg project.
 FFmpeg is free software; see https://ffmpeg.org/legal.html. The licenses above give you the
@@ -210,7 +235,9 @@ it in this folder with the same name, or point the SOUNDBOARD_FFMPEG environment
 """
 
 
-def fetch(target: str, dest: Path, cache: Path) -> Path:
+def fetch(target: str, dest: Path, cache: Path, app_version: str | None = None) -> Path:
+    """The ffmpeg of ``target`` and its license files into ``dest``; ``app_version`` (the
+    PoundSad version being built) makes THIRD_PARTY.txt link the release's source archive."""
     spec = TARGETS[target]
     archive = download(spec["url"], spec["sha256"], cache)
     texts = {}
@@ -229,7 +256,7 @@ def fetch(target: str, dest: Path, cache: Path) -> Path:
     _write_atomic(dest / "LICENSE-ffmpeg.txt", lic)
     for name, path in texts.items():
         shutil.copyfile(path, dest / name)
-    _write_atomic(dest / "THIRD_PARTY.txt", third_party_text(target, spec).encode("utf-8"))
+    _write_atomic(dest / "THIRD_PARTY.txt", third_party_text(target, spec, app_version).encode("utf-8"))
     # the other target's program must not linger in a reused folder
     for other in ("ffmpeg", "ffmpeg.exe"):
         if other != spec["exe"] and (dest / other).exists():
