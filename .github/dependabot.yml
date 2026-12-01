@@ -1,6 +1,8 @@
 # Weekly pull requests that move the GitHub Actions used by the workflows to their new versions.
 # Python packages are pinned on purpose (PySide6 6.12.0 is the tested and bundled version, see
-# packaging/desktop/requirements.txt): only the build tools are bumped automatically.
+# packaging/desktop/requirements.in): only the build tools are bumped automatically. Their
+# requirements.txt is a hashed lock generated from requirements.in: a bump PR must keep the two in
+# step (regenerate the lock if it only changed one of them; the command is in requirements.in).
 version: 2
 updates:
   - package-ecosystem: github-actions

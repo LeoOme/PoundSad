@@ -109,6 +109,14 @@ jobs:
           MACOS_NOTARY_ISSUER: ${{ secrets.MACOS_NOTARY_ISSUER }}
         run: python packaging/desktop/build.py --smoke-test --ffmpeg-target ${{ matrix.ffmpeg }}
 
+      # The signing keychain and the notary key are needed only by the build: gone before the
+      # installed app runs below.
+      - name: Remove the macOS signing material
+        if: always() && runner.os == 'macOS' && env.HAS_MACOS_CERT == 'true'
+        run: |
+          security delete-keychain "$RUNNER_TEMP/signing.keychain-db" || true
+          rm -f "$RUNNER_TEMP/notary.p8" "$RUNNER_TEMP/cert.p12"
+
       # Windows: silent per-user install into a temp folder, registry checks, smoke test of the
       # installed app, silent uninstall. macOS: mount the .dmg, copy the app out, smoke test.
       - name: Test the installer
@@ -148,7 +156,9 @@ jobs:
       - run: ls -l dist
       # Creates the release of the tag, or adds the files to it when it exists already (e.g.
       # with the Linux packages); a tag with a "-" (v0.3.0-rc1) is marked as a pre-release.
-      - uses: softprops/action-gh-release@v3
+      # Third-party action in the job that can write to the repository: pinned to a commit
+      # (Dependabot moves the pin and its comment).
+      - uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         with:
           files: dist/*
           fail_on_unmatched_files: true

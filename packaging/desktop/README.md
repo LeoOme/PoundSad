@@ -39,7 +39,8 @@ The macOS minimum is 14 (Sonoma) because the PySide6 6.12 wheels need it
 | `macos/build_dmg.sh` | Signs the app and makes the .dmg; notarizes it when configured |
 | `macos/entitlements.plist` | Hardened-runtime entitlements, used only with a Developer ID |
 | `licenses/` | GPLv3 and LGPLv3 texts, shipped in the bundle |
-| `requirements.txt` | Pinned build dependencies |
+| `requirements.in` | Build dependencies (direct, pinned) |
+| `requirements.txt` | Generated from `requirements.in`: every dependency pinned, with hashes |
 | `../../.github/workflows/desktop.yml` | CI |
 
 ## Installing
@@ -50,9 +51,16 @@ for all users, which needs admin rights and goes into `C:\Program Files\PoundSad
 
 The installer has these options:
 - a desktop shortcut (off by default);
-- start at login (off by default). This is the same setting as the one in the app;
+- start at login (off on a first install). This is the same setting as the one in the app: on an
+  upgrade the checkbox shows what is set now, and unchecking it turns it off. A silent upgrade
+  keeps the current setting;
 - open `soundpad://` links with PoundSad (on by default, **off when another app already opens
   them**).
+
+A running PoundSad is asked to quit first. If it is still open after 10 s, usually because the
+sound editor asks whether to save changes, the installer asks you to answer it and choose
+**Retry** (or cancel): it never ends PoundSad with unsaved changes. Only a silent install or
+uninstall, where nobody can answer, ends it.
 
 PoundSad's name is a play on Soundpad, and both use the `soundpad://` scheme. When Soundpad (or any
 other app) already opens those links, the installer offers the option unchecked, so it never takes
@@ -266,7 +274,7 @@ signature changes with every build.
 
 **Windows:** **Settings → Apps → Installed apps → PoundSad → Uninstall**, or *Uninstall
 PoundSad* in the Start menu. The uninstaller:
-- closes a running PoundSad;
+- closes a running PoundSad, as the installer does (it waits for an unsaved-changes question);
 - removes the program, the shortcuts, the start-at-login value (also when the app's own setting
   wrote it) and the `soundpad://` handler, if it still points to this installation;
 - asks whether to delete your data, `%APPDATA%\soundboard` (settings, sound library,
@@ -290,7 +298,8 @@ complete removal.
     `codecs.txt` on the build server;
   - update the table above. The CI cache key follows `fetch_ffmpeg.py`, so CI downloads the new
     build.
-- **PySide6 / PyInstaller:** update `requirements.txt`. If the PySide6 macOS wheels change
+- **PySide6 / PyInstaller:** update `requirements.in`, then regenerate `requirements.txt` (the
+  command is at the top of `requirements.in`). If the PySide6 macOS wheels change
   their minimum macOS, update `MAC_MIN_SYSTEM` in `poundsad.spec`.
 - **Runners:** GitHub supports Intel macOS runners only until the macOS 15 image is retired,
   announced for fall 2027 (`macos-26-intel` exists, but no date is given for it). After that,

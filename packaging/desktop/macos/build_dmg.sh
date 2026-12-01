@@ -52,16 +52,13 @@ else
     echo "== signing with: $IDENTITY"
     sign() { codesign --force --timestamp --options runtime --sign "$IDENTITY" "$@"; }
     # inside out: every Mach-O file outside framework bundles, then the frameworks, then the
-    # app itself (the only one that gets the entitlements, with the helper ffmpeg program)
+    # app itself, the only one that gets the entitlements (microphone, ctypes callbacks). The
+    # bundled ffmpeg only decodes and encodes files: hardened runtime, no entitlements.
     while IFS= read -r -d '' f; do
         case "$f" in *.framework/*) continue ;; esac
         [[ "$f" == "$EXE" ]] && continue
         if file -b "$f" | grep -q "Mach-O"; then
-            if [[ "$(basename "$f")" == ffmpeg ]]; then
-                sign --entitlements "$ENTITLEMENTS" "$f"
-            else
-                sign "$f"
-            fi
+            sign "$f"
         fi
     done < <(find "$APP/Contents" -type f -print0)
     while IFS= read -r -d '' fw; do

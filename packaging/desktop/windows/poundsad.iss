@@ -17,11 +17,15 @@
 ;   * Start menu shortcut; optional desktop shortcut;
 ;   * optional "start at login": HKCU\Software\Microsoft\Windows\CurrentVersion\Run\PoundSad =
 ;     "<exe>" --minimized, the same value the app's own setting writes
-;     (soundboard/platform_support.py: WINDOWS_RUN_VALUE);
+;     (soundboard/platform_support.py: WINDOWS_RUN_VALUE). The checkbox shows what is set now
+;     (the app may have changed it since the last installation); unchecking it removes the
+;     value. A silent upgrade keeps the current setting;
 ;   * soundpad:// links: HKA\Software\Classes\soundpad (URL Protocol) -> "<exe>" "%1", plus a
 ;     registered-application entry so PoundSad is listed in Settings > Default apps; the task is
 ;     offered unchecked when another app (Soundpad) already opens soundpad:// links;
-;   * closes a running PoundSad before installing/uninstalling ("--quit", then taskkill);
+;   * closes a running PoundSad before installing/uninstalling ("--quit"). If it is still open
+;     after 10 s (usually the editor asking about unsaved changes) the user is asked to answer
+;     it and retry, or cancel; only a silent (un)install ends it with taskkill;
 ;   * uninstall removes the Run value and the soundpad handler when they point to this
 ;     installation; it asks (default: keep) before deleting the user's data
 ;     (%APPDATA%\soundboard: settings, sound library, shortcuts).
@@ -117,6 +121,8 @@ en.AppStillRunning={#AppName} could not be closed. Close it from its tray icon (
 it.AppStillRunning=Impossibile chiudere {#AppName}. Chiudilo dall'icona nell'area di notifica (Esci) e riprova.
 en.Canceled=Canceled: {#AppName} is still running.
 it.Canceled=Annullato: {#AppName} è ancora in esecuzione.
+en.AppNotClosing={#AppName} is still open: it may be asking whether to save changes in the sound editor.%n%nAnswer it, or close {#AppName} from its tray icon (Quit), then choose Retry.
+it.AppNotClosing={#AppName} è ancora aperto: forse sta chiedendo se salvare le modifiche nell'editor dei suoni.%n%nRispondi, oppure chiudi {#AppName} dall'icona nell'area di notifica (Esci), poi scegli Riprova.
 en.RemoveUserData=Also delete your {#AppName} data?%n%n%1%n%nIt holds your settings, sound library and shortcuts. Choose No to keep them for a later installation.
 it.RemoveUserData=Eliminare anche i tuoi dati di {#AppName}?%n%n%1%n%nContiene impostazioni, libreria dei suoni e scorciatoie. Scegli No per conservarli per una futura installazione.
 
@@ -138,7 +144,7 @@ Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExeName}"; Comment: "{cm
 
 [Registry]
 ; start at login (the app's "Start at login" setting toggles the same value)
-Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "{#RunValue}"; ValueData: """{app}\{#AppExeName}"" --minimized"; Tasks: startatlogin; Flags: uninsdeletevalue
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "{#RunValue}"; ValueData: """{app}\{#AppExeName}"" --minimized"; Tasks: startatlogin; Check: WriteStartAtLogin; Flags: uninsdeletevalue
 ; soundpad:// handler. Not uninsdeletekey: another app (Soundpad) may own the key; [Code]
 ; removes it at uninstall only while it still points to this installation.
 Root: HKA; Subkey: "Software\Classes\{#UrlScheme}"; ValueType: string; ValueName: ""; ValueData: "{cm:UrlDescription}"; Tasks: urlhandler
@@ -207,41 +213,82 @@ begin
   end;
 end;
 
-{ Close the running PoundSad: first ask it to quit cleanly ("--quit" reaches the running
-  instance through its single-instance socket; it saves and exits), then end it (and its
-  ffmpeg children) if it is still there after 10 s. True when it is no longer running. }
+function IsSilent(): Boolean;
+begin
+  if IsUninstaller() then
+    Result := UninstallSilent()
+  else
+    Result := WizardSilent();
+end;
+
+{ Ask the running PoundSad to quit cleanly: "--quit" reaches it through its single-instance
+  socket; it saves and exits, unless a window refuses (the editor asks about unsaved changes). }
+procedure SendQuit();
+var
+  ResultCode: Integer;
+begin
+  if not FileExists(AppExe()) then
+    exit;
+  { as the user who started Setup (not the elevated admin): the running instance listens on a
+    per-user socket, and "--quit" must reach it, not start a new instance as another user }
+  if IsUninstaller() then
+    Exec(AppExe(), '--quit', '', SW_HIDE, ewNoWait, ResultCode)
+  else
+    ExecAsOriginalUser(AppExe(), '--quit', '', SW_HIDE, ewNoWait, ResultCode);
+end;
+
+{ True as soon as no PoundSad of this installation runs; Steps x 250 ms at most. }
+function WaitUntilClosed(Steps: Integer): Boolean;
+var
+  I: Integer;
+begin
+  Result := True;
+  for I := 1 to Steps do
+  begin
+    Sleep(250);
+    if RunningAppPids() = '' then
+      exit;
+  end;
+  Result := RunningAppPids() = '';
+end;
+
+{ Close the running PoundSad. True when it is no longer running. Still open after 10 s usually
+  means the editor is asking whether to save changes: ending it would lose them, so the user
+  answers and retries (or cancels). Only a silent (un)install, where nobody can answer, ends it
+  (and its ffmpeg children) with taskkill. }
 function CloseRunningApp(): Boolean;
 var
   Pids: String;
-  I, ResultCode: Integer;
+  ResultCode: Integer;
 begin
   Result := True;
   Pids := RunningAppPids();
   if Pids = '' then
     exit;
   Log('Closing ' + AppExe() + ':' + Pids);
-  { as the user who started Setup (not the elevated admin): the running instance listens on a
-    per-user socket, and "--quit" must reach it, not start a new instance as another user }
-  if FileExists(AppExe()) then
-    if IsUninstaller() then
-      Exec(AppExe(), '--quit', '', SW_HIDE, ewNoWait, ResultCode)
-    else
-      ExecAsOriginalUser(AppExe(), '--quit', '', SW_HIDE, ewNoWait, ResultCode);
-  for I := 1 to 40 do
+  SendQuit();
+  if WaitUntilClosed(40) then
+    exit;
+  if not IsSilent() then
   begin
-    Sleep(250);
-    if RunningAppPids() = '' then
-      exit;
+    while MsgBox(CustomMessage('AppNotClosing'), mbError, MB_RETRYCANCEL) = IDRETRY do
+    begin
+      if RunningAppPids() = '' then
+        exit;
+      SendQuit();
+      if WaitUntilClosed(40) then
+        exit;
+    end;
+    Log('Still running: the user canceled');
+    Result := False;
+    exit;
   end;
-  Log('Still running after --quit: taskkill');
+  Log('Still running after --quit (silent): taskkill');
+  Pids := RunningAppPids();
+  if Pids = '' then
+    exit;
   Exec(ExpandConstant('{sys}\taskkill.exe'), '/f /t' + Pids, '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-  for I := 1 to 20 do
-  begin
-    if RunningAppPids() = '' then
-      exit;
-    Sleep(250);
-  end;
-  Result := False;
+  Result := WaitUntilClosed(20);
 end;
 
 { Another app already opens soundpad:// links (Soundpad itself uses this scheme): the task is
@@ -257,17 +304,51 @@ begin
     Log('soundpad:// is opened by another app: ' + Value);
 end;
 
+{ The Run value the app's setting (or an earlier installation) wrote for this installation. }
+function OurRunValueSet(): Boolean;
+var
+  Value: String;
+begin
+  Result := RegQueryStringValue(HKCU, RunKey, '{#RunValue}', Value) and PointsToThisInstall(Value);
+end;
+
 var
   UrlTaskDefaultSet: Boolean;
+  StartTaskShown: Boolean;     { the user saw the "start at login" checkbox, preset to the current state }
 
 procedure CurPageChanged(CurPageID: Integer);
 begin
-  if (CurPageID = wpSelectTasks) and not UrlTaskDefaultSet then
+  { Inno also runs this in a silent install (it clicks through the pages): there /TASKS and the
+    WriteStartAtLogin check decide, so the presets below are for a user who sees the page. }
+  if (CurPageID = wpSelectTasks) and not UrlTaskDefaultSet and not WizardSilent() then
   begin
     UrlTaskDefaultSet := True;
     if ForeignUrlHandler() then
       WizardSelectTasks('!urlhandler');
+    { Inno brings back the previous installation's tasks, but the app's own setting may have
+      changed start at login since then: show what is set now. }
+    StartTaskShown := True;
+    if OurRunValueSet() then
+      WizardSelectTasks('startatlogin')
+    else
+      WizardSelectTasks('!startatlogin');
   end;
+end;
+
+{ Check of the Run value entry. Interactive: the checkbox showed the current state, the user's
+  choice stands. A silent upgrade only has the remembered task of the last installation, not a
+  choice made now: it keeps the current setting (writes the value only if it is already set). }
+function WriteStartAtLogin(): Boolean;
+begin
+  Result := StartTaskShown or (WizardForm.PrevAppDir = '') or OurRunValueSet();
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  { unchecked on purpose (the box showed it set): the user turned start at login off }
+  if (CurStep = ssPostInstall) and StartTaskShown and not WizardIsTaskSelected('startatlogin')
+     and OurRunValueSet() then
+    RegDeleteValue(HKCU, RunKey, '{#RunValue}');
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;

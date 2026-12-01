@@ -144,7 +144,7 @@ def app_executable(path: Path) -> Path:
     return path
 
 
-def smoke_test(app: Path, timeout: float = 180) -> None:
+def smoke_test(app: Path, timeout: float = 180, expect_ffmpeg: bool | None = None) -> None:
     """Start the frozen app with SOUNDBOARD_SMOKE_TEST=1 (soundboard.app.main: temp config,
     builds everything, runs ffmpeg -version, writes "SMOKE OK ..." and quits). The line is read
     from $SOUNDBOARD_SMOKE_TEST_OUT: a windowed Windows program has no stdout."""
@@ -180,7 +180,15 @@ def smoke_test(app: Path, timeout: float = 180) -> None:
         if "Traceback (most recent call last)" in log:
             problems.append("Python traceback in the output")
         m = re.search(r"ffmpeg=(.+?) ffmpeg_version=", line)
-        if fetch_ffmpeg.host_target() is not None:          # Windows/macOS: ffmpeg is bundled
+        # Windows/macOS bundle ffmpeg (in an "ffmpeg" folder) unless built with --no-ffmpeg, and
+        # then the app uses the one on PATH. expect_ffmpeg: what the build asked for; None (the
+        # "smoke" command on an existing app): whether the bundle has one.
+        if expect_ffmpeg is None:
+            ff_name = "ffmpeg.exe" if IS_WIN else "ffmpeg"
+            expect_ffmpeg = any(p.parent.name == "ffmpeg" for p in bundle_root.rglob(ff_name))
+        if fetch_ffmpeg.host_target() is not None and not expect_ffmpeg:
+            print("no bundled ffmpeg (--no-ffmpeg): the one on PATH is used")
+        if fetch_ffmpeg.host_target() is not None and expect_ffmpeg:
             ff = Path(m[1]).resolve() if m else None
             if ff is None or bundle_root.resolve() not in ff.parents:
                 problems.append(f"ffmpeg is not the bundled one: {m[1] if m else '?'}")
@@ -315,7 +323,7 @@ def main(argv: list[str] | None = None) -> int:
     icons = build_icons(build)
     bundle = build_bundle(build, dist, ffmpeg_dir, icons)
     if args.smoke_test:
-        smoke_test(bundle)
+        smoke_test(bundle, expect_ffmpeg=ffmpeg_dir is not None)
     result = bundle
     if not args.no_installer:
         if IS_WIN:
