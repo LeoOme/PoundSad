@@ -4,7 +4,8 @@
 #   test_router_instances, test_hotkeys_e2e) still run locally only: tests/run_all.sh.
 # - Windows and macOS: the portable tests plus tests/test_native_backends.py, which drives the
 #   real system backends (named pipe / UNIX socket import transport, instance lock, RegisterHotKey
-#   / Carbon hotkeys, audio devices, Run key / LaunchAgent, the smoke-test mode).
+#   / Carbon hotkeys, audio devices, Run key / LaunchAgent, the smoke-test mode), and
+#   tests/test_ffmpeg_build.py with our ffmpeg (built by ffmpeg.yml, the one the installers ship).
 #   Windows x64 and macOS x86_64 here; macOS arm64 runs weekly in macos-arm64.yml (GitHub often has
 #   no arm64 runner free and cancels the job before it starts, which fails the whole run).
 # Nagare's integration test has its own workflow (nagare.yml).
@@ -60,6 +61,7 @@ jobs:
           rc=0
           for t in check_hotkey_format test_config_hotkeys test_config_edits test_ui_clicks test_editor_ui \
                    test_language_card test_i18n test_tray_autostart test_packaging_mode test_ffmpeg_sources \
+                   test_ffmpeg_build \
                    test_import_server \
                    test_platform_port test_router_logic test_waveform test_engine_fx test_hotkeys_native test_hotkeys_watchdog; do
             echo "::group::$t"
@@ -71,8 +73,14 @@ jobs:
           done
           exit $rc
 
+  ffmpeg:
+    uses: ./.github/workflows/ffmpeg.yml
+    with:
+      targets: '["win-x64", "macos-x64"]'
+
   native:
     name: ${{ matrix.name }}
+    needs: ffmpeg
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:
@@ -94,25 +102,26 @@ jobs:
         with:
           python-version: "3.12"
       - run: python -m pip install "PySide6==6.12.0"
-      - name: Cache ffmpeg downloads
-        uses: actions/cache@v6
+      # Our LGPL ffmpeg, the build the installers ship (ffmpeg.yml): on PATH for the tests' sample
+      # sounds; test_ffmpeg_build runs every pipeline of the app with it.
+      - uses: actions/download-artifact@v8
         with:
-          path: build/desktop/cache
-          key: ffmpeg-${{ matrix.ffmpeg }}-${{ hashFiles('packaging/desktop/fetch_ffmpeg.py') }}
-      # The same pinned static build the installers ship; on PATH for the tests' sample sounds.
+          name: ffmpeg-build-${{ matrix.ffmpeg }}
+          path: ${{ runner.temp }}/ffmpeg
       - name: ffmpeg
         shell: bash
         run: |
-          python packaging/desktop/fetch_ffmpeg.py --target "${{ matrix.ffmpeg }}" --dest "$RUNNER_TEMP/ffmpeg"
-          echo "$RUNNER_TEMP/ffmpeg" >> "$GITHUB_PATH"
           exe="$RUNNER_TEMP/ffmpeg/ffmpeg"; [ "$RUNNER_OS" = Windows ] && exe="$exe.exe"
+          chmod +x "$exe"   # (artifacts don't keep the executable bit)
+          echo "$RUNNER_TEMP/ffmpeg" >> "$GITHUB_PATH"
           echo "SOUNDBOARD_FFMPEG=$exe" >> "$GITHUB_ENV"
+          echo "POUNDSAD_FFMPEG_BUILD=$RUNNER_TEMP/ffmpeg" >> "$GITHUB_ENV"
       - name: Tests
         working-directory: tests
         shell: bash
         run: |
           rc=0
-          for t in test_config_hotkeys test_i18n test_hotkeys_native test_native_backends; do
+          for t in test_config_hotkeys test_i18n test_hotkeys_native test_native_backends test_ffmpeg_build; do
             echo "::group::$t"
             code=0
             python "$t.py" || code=$?   # macOS has no timeout(1): the job's timeout-minutes bounds it

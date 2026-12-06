@@ -15,7 +15,7 @@ Inside the bundle (relative to sys._MEIPASS):
     licenses/                          PoundSad (MIT), Qt/PySide6 (LGPLv3), Python (PSF)
 
 Environment:
-    POUNDSAD_FFMPEG_DIR   folder made by fetch_ffmpeg.py (ffmpeg program + license files).
+    POUNDSAD_FFMPEG_DIR   folder made by ffmpeg_bundle.py (ffmpeg program + license files).
                           Unset: no ffmpeg is bundled (the app then needs one on PATH).
     POUNDSAD_ICON_DIR     folder made by make_icons.py; unset: icons are rendered into workpath
     POUNDSAD_TARGET_ARCH  macOS only: arm64 / x86_64 (default: the running Python's arch)
@@ -80,7 +80,7 @@ def _ffmpeg() -> tuple[list, list]:
     d = Path(src)
     exe = d / ("ffmpeg.exe" if IS_WIN else "ffmpeg")
     if not exe.is_file():
-        raise SystemExit(f"POUNDSAD_FFMPEG_DIR: {exe} not found (run fetch_ffmpeg.py)")
+        raise SystemExit(f"POUNDSAD_FFMPEG_DIR: {exe} not found (run ffmpeg_bundle.py)")
     datas = [(str(p), "ffmpeg") for p in sorted(d.glob("*.txt"))]
     return [(str(exe), "ffmpeg")], datas
 

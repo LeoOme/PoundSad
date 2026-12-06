@@ -1,0 +1,97 @@
+# Our LGPL ffmpeg (packaging/desktop/build_ffmpeg.py) for the Windows/macOS installers and the
+# native test jobs. Reusable: desktop.yml, tests.yml and macos-arm64.yml call it with the targets
+# they need. Each build is cached per target and version of build_ffmpeg.py and of this file, so
+# it is rebuilt only when the pins, the script or the toolchain steps change (a branch also finds
+# the caches of main). Every run checks the build (tests/test_ffmpeg_build.py: licence, system
+# libraries only, CPU, minimum macOS; on macOS also every pipeline of the app) and uploads it as
+# the artifact ffmpeg-build-<target>, a build_ffmpeg.py --dest folder.
+# win-x64 is cross-compiled on Ubuntu (mingw-w64); macOS builds natively on each architecture.
+name: ffmpeg
+
+on:
+  workflow_call:
+    inputs:
+      targets:
+        description: 'JSON list of build_ffmpeg.py targets, e.g. ["win-x64", "macos-x64"]'
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: ffmpeg ${{ matrix.target }}
+    strategy:
+      fail-fast: false
+      matrix:
+        target: ${{ fromJSON(inputs.targets) }}
+    # macos-26: Apple silicon; macos-15-intel: Intel; the rest (win-x64, linux) on Ubuntu
+    runs-on: ${{ matrix.target == 'macos-arm64' && 'macos-26' || matrix.target == 'macos-x64' && 'macos-15-intel' || 'ubuntu-24.04' }}
+    timeout-minutes: 60
+    env:
+      PYTHONUNBUFFERED: "1"
+      PIP_DISABLE_PIP_VERSION_CHECK: "1"
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Cache the build
+        id: cache
+        uses: actions/cache@v6
+        with:
+          path: build/desktop/ffmpeg-build-${{ matrix.target }}
+          key: ffmpeg-build-${{ matrix.target }}-${{ hashFiles('packaging/desktop/build_ffmpeg.py', '.github/workflows/ffmpeg.yml') }}
+
+      - name: Toolchain (Ubuntu)
+        if: steps.cache.outputs.cache-hit != 'true' && runner.os == 'Linux'
+        run: >
+          sudo apt-get update -q && sudo apt-get install -yq --no-install-recommends
+          gcc-mingw-w64-x86-64 gcc libc6-dev nasm pkg-config make
+          && x86_64-w64-mingw32-gcc --version | head -1
+
+      - name: Toolchain (macOS)
+        if: steps.cache.outputs.cache-hit != 'true' && runner.os == 'macOS'
+        run: |
+          brew install nasm pkgconf
+          cc --version | head -1
+
+      - name: Build
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: >
+          python packaging/desktop/build_ffmpeg.py --target ${{ matrix.target }}
+          --dest build/desktop/ffmpeg-build-${{ matrix.target }} --work "$RUNNER_TEMP/ffmpeg-work"
+
+      - name: Upload the build log
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: ffmpeg-log-${{ matrix.target }}
+          path: ${{ runner.temp }}/ffmpeg-work/build.log
+          if-no-files-found: ignore
+          retention-days: 7
+
+      # the pipeline checks import the app's audio engine, which imports PySide6
+      - name: PySide6 (macOS)
+        if: runner.os == 'macOS'
+        run: python -m pip install "PySide6==6.12.0"
+
+      - name: Check the build
+        working-directory: tests
+        env:
+          POUNDSAD_FFMPEG_BUILD: ${{ github.workspace }}/build/desktop/ffmpeg-build-${{ matrix.target }}
+        run: python test_ffmpeg_build.py
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ffmpeg-build-${{ matrix.target }}
+          path: build/desktop/ffmpeg-build-${{ matrix.target }}
+          if-no-files-found: error
+          # desktop.yml's release job doesn't need it (it ships the installers and the sources)
+          retention-days: 7

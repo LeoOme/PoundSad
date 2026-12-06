@@ -1,6 +1,7 @@
 # Windows and macOS installers (packaging/desktop/). Builds on demand, for v* tags and for work
 # branches that change the packaging; a tag also attaches the installers, and the source code of
-# the GPL ffmpeg in the macOS builds, to its GitHub Release. Linux packages: packaging/build.sh.
+# the LGPL ffmpeg they bundle (built by ffmpeg.yml), to its GitHub Release. Linux packages:
+# packaging/build.sh.
 name: Desktop installers
 
 on:
@@ -14,6 +15,7 @@ on:
     paths:
       - "packaging/desktop/**"
       - ".github/workflows/desktop.yml"
+      - ".github/workflows/ffmpeg.yml"
 
 permissions:
   contents: read
@@ -23,8 +25,14 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  ffmpeg:
+    uses: ./.github/workflows/ffmpeg.yml
+    with:
+      targets: '["win-x64", "macos-arm64", "macos-x64"]'
+
   build:
     name: ${{ matrix.name }}
+    needs: ffmpeg
     strategy:
       fail-fast: false
       matrix:
@@ -72,11 +80,10 @@ jobs:
       - name: Install build dependencies
         run: python -m pip install -r packaging/desktop/requirements.txt
 
-      - name: Cache ffmpeg downloads
-        uses: actions/cache@v6
+      - uses: actions/download-artifact@v8
         with:
-          path: build/desktop/cache
-          key: ffmpeg-${{ matrix.ffmpeg }}-${{ hashFiles('packaging/desktop/fetch_ffmpeg.py') }}
+          name: ffmpeg-build-${{ matrix.ffmpeg }}
+          path: ${{ runner.temp }}/ffmpeg-build
 
       # Optional Developer ID signing + notarization (repository secrets). Without them the
       # app is ad-hoc signed: users open it the first time with right-click > Open.
@@ -107,7 +114,9 @@ jobs:
           MACOS_SIGN_IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY }}
           MACOS_NOTARY_KEY_ID: ${{ secrets.MACOS_NOTARY_KEY_ID }}
           MACOS_NOTARY_ISSUER: ${{ secrets.MACOS_NOTARY_ISSUER }}
-        run: python packaging/desktop/build.py --smoke-test --ffmpeg-target ${{ matrix.ffmpeg }}
+        run: >
+          python packaging/desktop/build.py --smoke-test --ffmpeg-target ${{ matrix.ffmpeg }}
+          --ffmpeg-build "${{ runner.temp }}/ffmpeg-build"
 
       # The signing keychain and the notary key are needed only by the build: gone before the
       # installed app runs below.
@@ -140,11 +149,13 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-  # The complete source code of the GPL ffmpeg bundled with the macOS builds
-  # (packaging/desktop/ffmpeg_sources.py; the apps' THIRD_PARTY.txt links it). The GPL wants it
-  # with every release that ships those builds: the release job needs it.
+  # The complete source code of the LGPL ffmpeg bundled with the installers, with the configure
+  # line and compiler of each build (packaging/desktop/ffmpeg_sources.py; the apps'
+  # ffmpeg/THIRD_PARTY.txt links it). The LGPL wants it with every release that ships those
+  # builds: the release job needs it.
   ffmpeg-sources:
-    name: macOS ffmpeg sources
+    name: ffmpeg sources
+    needs: ffmpeg
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
@@ -160,22 +171,25 @@ jobs:
         uses: actions/cache@v6
         with:
           path: build/desktop/cache/sources
-          key: ffmpeg-sources-${{ hashFiles('packaging/desktop/ffmpeg_sources.py') }}
+          key: ffmpeg-sources-${{ hashFiles('packaging/desktop/build_ffmpeg.py') }}
 
-      # cargo (preinstalled) collects rav1e's Rust crates from its Cargo.lock
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: ffmpeg-build-*
+          path: ${{ runner.temp }}/builds
+
       - name: Build the source archive
         run: |
-          cargo --version
-          python packaging/desktop/ffmpeg_sources.py --dest dist
+          python packaging/desktop/ffmpeg_sources.py --dest dist --buildinfo "$RUNNER_TEMP"/builds/ffmpeg-build-*
           cd dist
-          for f in ffmpeg-*-macos-sources.tar; do sha256sum "$f" | tee "$f.sha256"; done
+          for f in ffmpeg-*-sources.tar; do sha256sum "$f" | tee "$f.sha256"; done
 
       - uses: actions/upload-artifact@v7
         with:
           name: ffmpeg-sources
           path: |
-            dist/ffmpeg-*-macos-sources.tar
-            dist/ffmpeg-*-macos-sources.tar.sha256
+            dist/ffmpeg-*-sources.tar
+            dist/ffmpeg-*-sources.tar.sha256
           if-no-files-found: error
           # as long as the installers: re-running only the release job needs both
           retention-days: 30

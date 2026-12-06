@@ -344,6 +344,35 @@ against the local build.
 `desktop.yml` and `tests.yml` build and use our ffmpeg; `fetch_ffmpeg.py` loses the BtbN/Riedl
 pins; `ffmpeg_sources.py` makes the small archive; versions files and cargo vendoring removed.
 Checked by a work-branch run (installers, native tests on Windows/macOS with our ffmpeg).
+- Done (local):
+  - `build_ffmpeg.py` is self-contained (the download helpers moved in): the source archive
+    ships it alone, and it finds the tarballs in `upstream/` (`--cache upstream`). A build also
+    gets `LICENSE-<library>.txt` from each tarball (the BSD licences ask for them in binary
+    copies) and the script's SHA-256 in BUILDINFO; `check_build()` refuses a build of other pins
+    or another script version, a GPL one, foreign libraries, missing licence texts.
+  - `fetch_ffmpeg.py` -> `ffmpeg_bundle.py`: no pins; turns a checked build into the installer's
+    `ffmpeg/` folder (program, BUILDINFO, LICENSE-*, GPL/LGPL texts, THIRD_PARTY.txt linking
+    `ffmpeg-9.1-sources.tar` of the release). `build.py --ffmpeg-build DIR` (CI: the artifact);
+    without it macOS builds ffmpeg itself, Windows asks for one (cross-built on Linux).
+  - `ffmpeg_sources.py`: `ffmpeg-9.1-sources.tar` (6 tarballs, `build_ffmpeg.py`,
+    `BUILDINFO-<target>.txt` of the release builds, README with rebuild steps, SHA256SUMS),
+    reproducible. `ffmpeg-macos/`, cargo vendoring and the BtbN/Riedl pins are gone.
+  - New reusable `ffmpeg.yml`: builds a target (win-x64 on ubuntu-24.04 with mingw-w64, macOS
+    natively), cached on `build_ffmpeg.py` + `ffmpeg.yml`; runs `test_ffmpeg_build.py` on it
+    (macOS: every pipeline); uploads `ffmpeg-build-<target>` (log as `ffmpeg-log-<target>` on
+    failure). `desktop.yml` (build + sources jobs), `tests.yml` and `macos-arm64.yml` (native
+    jobs, now also running `test_ffmpeg_build.py`: the Windows pipelines run for the first time)
+    use it.
+  - Tests: `test_ffmpeg_sources.py` rewritten (archive + bundle, offline); `test_ffmpeg_build.py`
+    gained `check_build` and download checks; Linux CI runs it offline.
+- Checked locally (2026-12-06), in ubuntu:24.04 with CI's packages (MinGW GCC 13): win-x64 build
+  11.4 MB, `test_ffmpeg_build` 62/62 on it; bundle and `THIRD_PARTY.txt`; source archive 27.5 MB
+  (was 329 MB), byte-identical on a second run, SHA256SUMS valid; R4: rebuilt from the archive
+  alone with no network (`--cache upstream`) -> same configure line, sources, compiler, size.
+  Found on the way: a cross build also needs a native gcc (configure's helper tools); the
+  runner has one, `ffmpeg.yml` now installs it explicitly.
+- To do: the work-branch run (macOS builds for the first time, Windows pipelines, installers,
+  sources job), on the user's "push".
 ### Step 3 · Docs and review — status: to do
 `packaging/desktop/README.md`, CHANGELOG, THIRD_PARTY texts; clean-context review of the whole
 diff; fixes; CI green.

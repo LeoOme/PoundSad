@@ -195,6 +195,105 @@ lic.write_bytes(b"\0--enable-gpl --enable-libx264\0GPL version 3 or later\0")
 check("licence: GPL build refused", len(bf.license_problems(lic)) == 2, bf.license_problems(lic))
 
 
+# ------------------------------------------------------------------ check_build (a fake build)
+LGPL_TAG = b"\0--enable-version3\0LGPL version 3 or later\0"
+
+
+def fake_build(d: Path, target: str = "win-x64", exe: bytes | None = None,
+               script: str | None = None, drop: str | None = None) -> Path:
+    d.mkdir(parents=True, exist_ok=True)
+    for f in d.iterdir():
+        f.unlink()
+    lines = [f"PoundSad's ffmpeg for {target}, built by packaging/desktop/build_ffmpeg.py",
+             f"script SHA-256: {script or bf.script_sha256()}", "compiler: fake", "",
+             "sources (SHA-256):"] + [f"  {s.name} {s.version}  {s.file}  {s.sha256}"
+                                      for s in bf.SOURCES if s.name != drop]
+    (d / "BUILDINFO.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    for s in bf.SOURCES:
+        (d / f"LICENSE-{s.name}.txt").write_text(f"{s.name} licence\n", encoding="utf-8")
+    if exe is None:
+        exe = (make_pe(["KERNEL32.dll", "msvcrt.dll"]) if target == "win-x64"
+               else make_macho(["/usr/lib/libSystem.B.dylib"],
+                               cpu=bf.MACHO_CPU[bf.TARGETS[target].get("arch", "arm64")]))
+        exe += LGPL_TAG
+    (d / bf.TARGETS[target]["exe"]).write_bytes(exe)
+    return d
+
+
+def refused(d: Path, target: str | None = None) -> str:
+    try:
+        bf.check_build(d, target)
+    except SystemExit as exc:
+        return str(exc)
+    return ""
+
+
+fb = TMP / "fakebuild"
+fake_build(fb)
+check("check_build: a good win-x64 build", bf.check_build(fb) == ("win-x64", fb / "ffmpeg.exe"))
+check("check_build: the expected target", "not macos-arm64" in refused(fb, "macos-arm64"))
+fake_build(fb, "macos-x64")
+check("check_build: a good macos-x64 build", bf.check_build(fb, "macos-x64")[0] == "macos-x64")
+fake_build(fb, script="0" * 64)
+check("check_build: another script version refused", "another version" in refused(fb))
+fake_build(fb, drop="opus")
+check("check_build: other sources refused", "not built from opus-" in refused(fb))
+fake_build(fb)
+(fb / "LICENSE-zlib.txt").unlink()
+check("check_build: a missing licence text refused", "no LICENSE-zlib.txt" in refused(fb))
+fake_build(fb, exe=make_pe(["KERNEL32.dll", "libwinpthread-1.dll"]) + LGPL_TAG)
+check("check_build: a foreign DLL refused", "links libwinpthread-1.dll" in refused(fb))
+fake_build(fb, exe=make_pe(["KERNEL32.dll"]) + b"\0--enable-gpl\0GPL version 3 or later\0")
+check("check_build: a GPL build refused", "--enable-gpl" in refused(fb))
+fake_build(fb)
+(fb / "ffmpeg.exe").unlink()
+check("check_build: no program refused", "no ffmpeg.exe" in refused(fb))
+check("check_build: not a build folder", "not a build_ffmpeg.py output" in refused(TMP / "nothing"))
+check("script SHA-256 ignores CRLF", bf.script_sha256() == __import__("hashlib").sha256(
+    Path(bf.__file__).read_bytes().replace(b"\r\n", b"\n")).hexdigest())
+
+# ------------------------------------------------------------------ downloads (network faked)
+served: dict[str, list] = {}
+
+
+def fake_fetch_to(url, part):
+    item = served[url].pop(0)
+    if isinstance(item, Exception):
+        raise item
+    Path(part).write_bytes(item)
+    return __import__("hashlib").sha256(item).hexdigest()
+
+
+real_fetch_to, real_sleep = bf._fetch_to, bf.time.sleep
+bf._fetch_to, bf.time.sleep = fake_fetch_to, lambda s: None
+cache = TMP / "dlcache"
+good = b"tarball bytes"
+good_sha = __import__("hashlib").sha256(good).hexdigest()
+served["https://x/a.tar.xz"] = [OSError("reset"), good]
+got = bf.download("https://x/a.tar.xz", good_sha, cache)
+check("download: retried after a network error, stored under the hash prefix",
+      got.name == f"{good_sha[:16]}-a.tar.xz" and got.read_bytes() == good)
+check("download: cached copy reused", bf.download("https://x/a.tar.xz", good_sha, cache) == got)
+plain = TMP / "plaincache"
+plain.mkdir()
+(plain / "a.tar.xz").write_bytes(good)
+check("download: a tarball under its plain name is used (the source archive's upstream/)",
+      bf.download("https://x/a.tar.xz", good_sha, plain) == plain / "a.tar.xz")
+served["https://x/b.tar.xz"] = [b"other bytes"]
+try:
+    bf.download("https://x/b.tar.xz", good_sha, cache)
+    check("download: a wrong hash stops", False)
+except SystemExit as exc:
+    check("download: a wrong hash stops", "SHA-256 mismatch" in str(exc)
+          and not list(cache.glob("*b.tar.xz*")))
+mirrors = bf.Tarball("t", "1", good_sha, ("https://x/bad/t-1.tar.xz", "https://x/good/t-1.tar.xz"),
+                     "MIT", "COPYING")
+served["https://x/bad/t-1.tar.xz"] = [b"broken mirror"]
+served["https://x/good/t-1.tar.xz"] = [good]
+check("fetch: the next mirror after a bad one", bf.fetch(mirrors, TMP / "mcache").read_bytes() == good)
+bf._fetch_to, bf.time.sleep = real_fetch_to, real_sleep
+
+
 # ------------------------------------------------------------------ a real build
 build_dir = os.environ.get("POUNDSAD_FFMPEG_BUILD", "")
 if not build_dir:
@@ -211,6 +310,11 @@ check("build: only system libraries, right CPU and minimum OS", bf.binary_proble
       bf.binary_problems(target, exe))
 check("build: BUILDINFO lists the pinned sources",
       all(s.sha256 in info for s in bf.SOURCES) and "--enable-version3" in info)
+check("build: check_build accepts it (current script, licence texts)", refused(build_dir) == "",
+      refused(build_dir))
+check("build: the licence texts are the libraries' own",
+      "Redistribution and use" in (build_dir / "LICENSE-opus.txt").read_text(encoding="utf-8", errors="replace")
+      and "LIBRARY GENERAL PUBLIC" in (build_dir / "LICENSE-lame.txt").read_text(encoding="utf-8", errors="replace"))
 
 host = {"win32": "windows", "darwin": "macos"}.get(sys.platform, "linux")
 if bf.TARGETS[target]["os"] != host:

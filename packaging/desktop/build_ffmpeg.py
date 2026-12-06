@@ -4,7 +4,8 @@
 FFmpeg and the libraries it links (LAME, libogg, libvorbis, Opus, zlib) come from release
 tarballs pinned by SHA-256 (``SOURCES``) and are linked statically: the program depends only on
 the operating system's own libraries, and its complete corresponding source is these tarballs
-plus this script (``ffmpeg_sources.py`` packs them for every release).
+plus this script (``ffmpeg_sources.py`` packs them for every release). The licence texts of
+the libraries are copied next to the program (the BSD licences ask for them in binary copies).
 
 Only what PoundSad uses is built (``configure_args``): every demuxer, parser and audio decoder
 (the audio of any supported audio or video file; no video decoders, the app always passes
@@ -14,7 +15,8 @@ only the ``ffmpeg`` program. ``--enable-version3`` and nothing GPL or non-free: 
 LGPL-3.0-or-later, the licence of the bundled Qt too.
 
 Targets (``TARGETS``):
-    win-x64       cross-compiled on Linux: mingw-w64 (``x86_64-w64-mingw32-gcc``), nasm,
+    win-x64       cross-compiled on Linux: mingw-w64 (``x86_64-w64-mingw32-gcc``), a native
+                  C compiler (configure builds helper tools with it), nasm,
                   make, pkg-config. Win32 threads, static libgcc: no MinGW DLLs.
     macos-arm64   on an Apple Silicon Mac; macos-x64 on an Intel Mac. Xcode command line tools,
                   make, pkg-config (and nasm on Intel). Same minimum macOS as the app (14).
@@ -25,15 +27,20 @@ Usage::
     python packaging/desktop/build_ffmpeg.py --target win-x64 --dest DIR [--cache DIR] [--jobs N]
     python packaging/desktop/build_ffmpeg.py --list      # the pinned sources
 
-``DIR`` receives ``ffmpeg`` (``ffmpeg.exe``) and ``BUILDINFO.txt`` (versions, configure line,
-compiler). The build runs third-party configure scripts and makefiles: run it in CI or a
-container. Downloads are cached in ``--cache`` (default ``build/desktop/cache/sources``), the
-work tree is ``--work`` (default a temporary directory, removed afterwards). Standard library
-only.
+``DIR`` receives ``ffmpeg`` (``ffmpeg.exe``), ``BUILDINFO.txt`` (versions, configure line,
+compiler, this script's SHA-256) and ``LICENSE-<library>.txt``. ``ffmpeg_bundle.py`` turns that
+folder into the ``ffmpeg/`` folder of an installer. The build runs third-party configure scripts
+and makefiles: run it in CI or a container. Downloads are cached in ``--cache`` (default
+``build/desktop/cache/sources`` in the repository, else ``cache/`` next to this script; a
+tarball already there under its own name is used too), the work tree is ``--work`` (default a
+temporary directory, removed afterwards). Standard library only, and self-contained: the source
+archive ships this file alone.
 """
 from __future__ import annotations
 
 import argparse
+import hashlib
+import http.client
 import os
 import re
 import shutil
@@ -42,14 +49,18 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
+import urllib.error
+import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE))
-import fetch_ffmpeg  # noqa: E402
-
-DEFAULT_CACHE = fetch_ffmpeg.DEFAULT_CACHE / "sources"
+# In the repository (packaging/desktop/) the cache is build/desktop/cache/sources, as for every
+# other build download; in the source archive (this script alone) it is cache/ next to it.
+IN_REPO = HERE.name == "desktop" and HERE.parent.name == "packaging"
+DEFAULT_CACHE = (HERE.parents[1] / "build" / "desktop" / "cache" / "sources" if IN_REPO
+                 else HERE / "cache")
 MACOS_MIN = "14.0"          # = MAC_MIN_SYSTEM in poundsad.spec (test_ffmpeg_build checks it)
 MINGW = "x86_64-w64-mingw32"
 
@@ -61,6 +72,7 @@ class Tarball:
     sha256: str
     urls: tuple[str, ...]           # tried in order (mirrors)
     license: str
+    license_file: str               # in the tarball: copied to the build as LICENSE-<name>.txt
 
     @property
     def file(self) -> str:
@@ -76,30 +88,32 @@ SF = "https://downloads.sourceforge.net/project"
 SOURCES = (
     Tarball("ffmpeg", "9.1", "1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde2433",
             ("https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz",),
-            "LGPL-2.1-or-later (built as LGPL-3.0-or-later)"),
+            "LGPL-2.1-or-later (built as LGPL-3.0-or-later)", "LICENSE.md"),
     Tarball("lame", "3.101", "7578af6eebd578b2bd64e468fac4ae1f03670a7e028166e67f855674b9b6aeac",
             (f"{SF}/lame/lame/3.101/lame-3.101.tar.gz",),
-            "LGPL-2.0-or-later"),
+            "LGPL-2.0-or-later", "COPYING"),
     Tarball("libogg", "1.3.6", "5c8253428e181840cd20d41f3ca16557a9cc04bad4a3d04cce84808677fa1061",
             ("https://downloads.xiph.org/releases/ogg/libogg-1.3.6.tar.xz",
              "https://ftp.osuosl.org/pub/xiph/releases/ogg/libogg-1.3.6.tar.xz"),
-            "BSD-3-Clause"),
+            "BSD-3-Clause", "COPYING"),
     Tarball("libvorbis", "1.3.7", "b33cc4934322bcbf6efcbacf49e3ca01aadbea4114ec9589d1b1e9d20f72954b",
             ("https://downloads.xiph.org/releases/vorbis/libvorbis-1.3.7.tar.xz",
              "https://ftp.osuosl.org/pub/xiph/releases/vorbis/libvorbis-1.3.7.tar.xz"),
-            "BSD-3-Clause"),
+            "BSD-3-Clause", "COPYING"),
     Tarball("opus", "1.6.1", "6ffcb593207be92584df15b32466ed64bbec99109f007c82205f0194572411a1",
             ("https://downloads.xiph.org/releases/opus/opus-1.6.1.tar.gz",
              "https://ftp.osuosl.org/pub/xiph/releases/opus/opus-1.6.1.tar.gz"),
-            "BSD-3-Clause"),
+            "BSD-3-Clause", "COPYING"),
     Tarball("zlib", "1.4", "4f11c512053d7bab8d9e9b89bde3575add3e4c50a383b42ef6cb837035fc5a7c",
             ("https://github.com/madler/zlib/releases/download/v1.4/zlib-1.4.tar.xz",
              "https://zlib.net/zlib-1.4.tar.xz",              # moves to fossils/ when superseded
              "https://zlib.net/fossils/zlib-1.4.tar.xz"),
-            "Zlib"),
+            "Zlib", "LICENSE"),
 )
 BY_NAME = {s.name: s for s in SOURCES}
 FFMPEG = BY_NAME["ffmpeg"]
+# The release asset with SOURCES and this script (ffmpeg_sources.py), linked by THIRD_PARTY.txt.
+SOURCE_ARCHIVE = f"ffmpeg-{FFMPEG.version}-sources.tar"
 
 TARGETS = {
     "win-x64": {"exe": "ffmpeg.exe", "os": "windows"},
@@ -290,18 +304,87 @@ def license_problems(exe: Path) -> list[str]:
     return problems
 
 
-# ------------------------------------------------------------------ building
+# ------------------------------------------------------------------ downloads
+def sha256_of(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def script_sha256() -> str:
+    """This script's SHA-256 (LF line ends: a Windows checkout may have CRLF), recorded in
+    BUILDINFO.txt: a build made by another version of the script is refused (``check_build``)."""
+    return hashlib.sha256(Path(__file__).read_bytes().replace(b"\r\n", b"\n")).hexdigest()
+
+
+ATTEMPTS = 4
+# A dropped connection: retry. (http.client errors such as IncompleteRead are not OSErrors.)
+NETWORK_ERRORS = (OSError, urllib.error.URLError, http.client.HTTPException)
+
+
+def _fetch_to(url: str, part: Path) -> str:
+    """Download ``url`` into ``part``; -> its SHA-256. A body shorter than its Content-Length
+    (a dropped connection: ``http.client`` doesn't always notice) raises an OSError."""
+    req = urllib.request.Request(url, headers={"User-Agent": "poundsad-build"})
+    h = hashlib.sha256()
+    with urllib.request.urlopen(req, timeout=60) as resp, open(part, "wb") as out:
+        total = int(resp.headers.get("Content-Length") or 0)
+        done = 0
+        for chunk in iter(lambda: resp.read(1 << 20), b""):
+            out.write(chunk)
+            h.update(chunk)
+            done += len(chunk)
+    if total and done != total:
+        raise OSError(f"incomplete download: {done} of {total} bytes")
+    print(f"  {done / 1e6:.1f} MB", flush=True)
+    return h.hexdigest()
+
+
+def download(url: str, sha256: str, cache: Path) -> Path:
+    """``url`` into ``cache`` as ``<hash prefix>-<name>``, reused when a cached copy has the right
+    hash (also one stored under the plain name, as in the source archive)."""
+    cache.mkdir(parents=True, exist_ok=True)
+    base = os.path.basename(url.split("?", 1)[0])
+    dest = cache / f"{sha256[:16]}-{base}"
+    for cand in (dest, cache / base):
+        if cand.is_file() and sha256_of(cand) == sha256:
+            print(f"cached: {cand}", flush=True)
+            return cand
+    part = dest.with_name(dest.name + ".part")
+    for attempt in range(1, ATTEMPTS + 1):
+        print(f"downloading {url}" + (f" (attempt {attempt})" if attempt > 1 else ""), flush=True)
+        try:
+            got = _fetch_to(url, part)
+            break
+        except NETWORK_ERRORS as exc:                       # network hiccup: retry
+            part.unlink(missing_ok=True)
+            if attempt == ATTEMPTS:
+                raise SystemExit(f"download failed: {url}: {exc}")
+            print(f"  {exc}; retrying in {attempt * 5} s", flush=True)
+            time.sleep(attempt * 5)
+    if got != sha256:
+        part.unlink(missing_ok=True)
+        raise SystemExit(f"SHA-256 mismatch for {url}\n  expected {sha256}\n  got      {got}")
+    os.replace(part, dest)
+    return dest
+
+
 def fetch(src: Tarball, cache: Path) -> Path:
     """The tarball in ``cache``, downloaded (and checked) from the first mirror that works."""
     errors = []
     for url in src.urls:
         try:
-            path = fetch_ffmpeg.download(url, src.sha256, cache)
+            path = download(url, src.sha256, cache)
         except SystemExit as exc:           # download failure or hash mismatch: next mirror
             errors.append(str(exc))
             continue
         return path
     raise SystemExit(f"{src.name}: no mirror worked:\n  " + "\n  ".join(errors))
+
+
+# ------------------------------------------------------------------ building
 
 
 def extract(archive: Path, dest: Path) -> None:
@@ -418,14 +501,50 @@ def build(target: str, dest: Path, cache: Path, work: Path, jobs: int) -> Path:
     if problems:
         raise SystemExit(f"{exe.name}: " + "; ".join(problems))
     dest.mkdir(parents=True, exist_ok=True)
+    for old in dest.glob("LICENSE-*.txt"):
+        old.unlink()
+    for other in ("ffmpeg", "ffmpeg.exe"):          # another target's program, in a reused folder
+        (dest / other).unlink(missing_ok=True)
     shutil.copy2(exe, dest / spec["exe"])
+    for src in SOURCES:
+        shutil.copyfile(srcs[src.name] / src.license_file, dest / f"LICENSE-{src.name}.txt")
     lines = [f"PoundSad's ffmpeg for {target}, built by packaging/desktop/build_ffmpeg.py",
+             f"script SHA-256: {script_sha256()}",
              f"compiler: {compiler_version(target)}", "", "sources (SHA-256):"]
     lines += [f"  {s.name} {s.version}  {s.file}  {s.sha256}" for s in SOURCES]
     lines += ["", "configure " + " ".join(args)]
     (dest / "BUILDINFO.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
     print(f"{dest / spec['exe']} ({(dest / spec['exe']).stat().st_size / 1e6:.1f} MB)", flush=True)
     return dest / spec["exe"]
+
+
+def check_build(build_dir: Path, target: str | None = None) -> tuple[str, Path]:
+    """A ``--dest`` folder of this script -> (its target, its program), or SystemExit if it is
+    not a usable LGPL build of the current pins and script (``target``: the one expected)."""
+    try:
+        info = (build_dir / "BUILDINFO.txt").read_text(encoding="utf-8")
+    except OSError as exc:
+        raise SystemExit(f"{build_dir}: not a build_ffmpeg.py output ({exc})")
+    m = re.match(r"PoundSad's ffmpeg for (\S+),", info)
+    if not m or m.group(1) not in TARGETS:
+        raise SystemExit(f"{build_dir}/BUILDINFO.txt: no known target")
+    built = m.group(1)
+    if target is not None and built != target:
+        raise SystemExit(f"{build_dir}: a {built} build, not {target}")
+    problems = []
+    if f"script SHA-256: {script_sha256()}" not in info:
+        problems.append("built by another version of build_ffmpeg.py (rebuild it)")
+    problems += [f"not built from {s.file}" for s in SOURCES if s.sha256 not in info]
+    problems += [f"no LICENSE-{s.name}.txt" for s in SOURCES
+                 if not (build_dir / f"LICENSE-{s.name}.txt").is_file()]
+    exe = build_dir / TARGETS[built]["exe"]
+    if not exe.is_file():
+        problems.append(f"no {exe.name}")
+    else:
+        problems += license_problems(exe) + binary_problems(built, exe)
+    if problems:
+        raise SystemExit(f"{build_dir}: " + "; ".join(problems))
+    return built, exe
 
 
 def main(argv: list[str] | None = None) -> int:

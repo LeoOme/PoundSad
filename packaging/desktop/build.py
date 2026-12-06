@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
 """Build the PoundSad installer for this machine: Windows setup .exe or macOS .dmg.
 
-    python packaging/desktop/build.py                 fetch ffmpeg, icons, PyInstaller, installer
+    python packaging/desktop/build.py                 ffmpeg, icons, PyInstaller, installer
     python packaging/desktop/build.py --smoke-test    ... then start the built app once (CI)
     python packaging/desktop/build.py smoke [APP]     only the smoke test of a built app
     python packaging/desktop/build.py test-installer  install the built installer silently,
                                                       smoke-test the installed app, uninstall
 
 Steps of a build (outputs in ``dist/``, intermediate files in ``build/desktop/``):
-  1. fetch_ffmpeg.py   pinned static ffmpeg for this OS/arch -> build/desktop/ffmpeg-<target>/
+  1. ffmpeg            our LGPL ffmpeg for this OS/arch (build_ffmpeg.py; --ffmpeg-build: one
+                       built before, e.g. CI's) + its licences (ffmpeg_bundle.py)
+                       -> build/desktop/ffmpeg-<target>/
   2. make_icons.py     data/soundboard.svg -> build/desktop/icons/poundsad.ico/.icns
   3. PyInstaller       poundsad.spec -> dist/PoundSad/ (Windows, Linux) or dist/PoundSad.app
   4. installer         Windows: Inno Setup (ISCC.exe) -> dist/PoundSad-<ver>-windows-x64-setup.exe
@@ -34,7 +36,8 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 sys.path.insert(0, str(HERE))
 
-import fetch_ffmpeg  # noqa: E402
+import build_ffmpeg  # noqa: E402
+import ffmpeg_bundle  # noqa: E402
 
 IS_WIN = sys.platform == "win32"
 IS_MAC = sys.platform == "darwin"
@@ -61,14 +64,30 @@ def step(title: str) -> None:
 
 
 # ------------------------------------------------------------------ build steps
-def build_ffmpeg(build: Path, target: str | None) -> Path | None:
-    target = target or fetch_ffmpeg.host_target()
+def bundle_ffmpeg(build: Path, target: str | None, ffmpeg_build: Path | None) -> Path | None:
+    """The ``ffmpeg/`` folder for the bundle: the ``build_ffmpeg.py`` output ``ffmpeg_build``,
+    else build/desktop/ffmpeg-build-<target> (built here on macOS when missing or stale; the
+    Windows one is cross-compiled on Linux, so it must come from there)."""
+    target = target or ffmpeg_bundle.host_target()
     if target is None:
         print("no ffmpeg build for this system: the app will use ffmpeg from PATH")
         return None
     step(f"ffmpeg ({target})")
+    if ffmpeg_build is None:
+        ffmpeg_build = build / f"ffmpeg-build-{target}"
+        try:
+            build_ffmpeg.check_build(ffmpeg_build, target)
+            print(f"reusing {ffmpeg_build}")
+        except SystemExit as exc:
+            if not IS_MAC or target != ffmpeg_bundle.host_target():
+                raise SystemExit(f"{exc}\nno {target} ffmpeg build: pass --ffmpeg-build DIR, a "
+                                 f"build_ffmpeg.py --dest folder (win-x64: built on Linux; CI: "
+                                 f"the ffmpeg-{target} artifact), or --no-ffmpeg")
+            print(f"{exc}: building it", flush=True)
+            build_ffmpeg.main(["--target", target, "--dest", str(ffmpeg_build),
+                               "--work", str(build / f"ffmpeg-work-{target}")])
     dest = build / f"ffmpeg-{target}"
-    fetch_ffmpeg.fetch(target, dest, (build / "cache").resolve(), app_version=version())
+    ffmpeg_bundle.bundle(ffmpeg_build, dest, app_version=version(), target=target)
     return dest
 
 
@@ -186,9 +205,9 @@ def smoke_test(app: Path, timeout: float = 180, expect_ffmpeg: bool | None = Non
         if expect_ffmpeg is None:
             ff_name = "ffmpeg.exe" if IS_WIN else "ffmpeg"
             expect_ffmpeg = any(p.parent.name == "ffmpeg" for p in bundle_root.rglob(ff_name))
-        if fetch_ffmpeg.host_target() is not None and not expect_ffmpeg:
+        if ffmpeg_bundle.host_target() is not None and not expect_ffmpeg:
             print("no bundled ffmpeg (--no-ffmpeg): the one on PATH is used")
-        if fetch_ffmpeg.host_target() is not None and expect_ffmpeg:
+        if ffmpeg_bundle.host_target() is not None and expect_ffmpeg:
             ff = Path(m[1]).resolve() if m else None
             if ff is None or bundle_root.resolve() not in ff.parents:
                 problems.append(f"ffmpeg is not the bundled one: {m[1] if m else '?'}")
@@ -288,9 +307,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--dist", type=Path, default=ROOT / "dist", help="output folder (default dist/)")
     ap.add_argument("--build-dir", type=Path, default=ROOT / "build" / "desktop",
                     help="intermediate files (default build/desktop/)")
-    ap.add_argument("--ffmpeg-target", choices=sorted(fetch_ffmpeg.TARGETS),
+    ap.add_argument("--ffmpeg-target", choices=sorted(ffmpeg_bundle.TARGETS),
                     help="ffmpeg build to bundle (default: this machine)")
-    ap.add_argument("--ffmpeg-dir", type=Path, help="use this fetch_ffmpeg.py output instead of fetching")
+    ap.add_argument("--ffmpeg-build", type=Path,
+                    help="bundle this build_ffmpeg.py --dest folder (default: build one on macOS)")
     ap.add_argument("--no-ffmpeg", action="store_true", help="bundle no ffmpeg")
     ap.add_argument("--no-installer", action="store_true", help="stop after PyInstaller")
     ap.add_argument("--smoke-test", action="store_true", help="smoke-test the built app")
@@ -316,10 +336,9 @@ def main(argv: list[str] | None = None) -> int:
     dist.mkdir(parents=True, exist_ok=True)
     if args.no_ffmpeg:
         ffmpeg_dir = None
-    elif args.ffmpeg_dir:
-        ffmpeg_dir = args.ffmpeg_dir.resolve()
     else:
-        ffmpeg_dir = build_ffmpeg(build, args.ffmpeg_target)
+        ffmpeg_dir = bundle_ffmpeg(build, args.ffmpeg_target,
+                                   args.ffmpeg_build.resolve() if args.ffmpeg_build else None)
     icons = build_icons(build)
     bundle = build_bundle(build, dist, ffmpeg_dir, icons)
     if args.smoke_test:
