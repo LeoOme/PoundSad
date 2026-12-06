@@ -15,7 +15,8 @@ only the ``ffmpeg`` program. ``--enable-version3`` and nothing GPL or non-free: 
 LGPL-3.0-or-later, the licence of the bundled Qt too.
 
 Targets (``TARGETS``):
-    win-x64       cross-compiled on Linux: mingw-w64 (``x86_64-w64-mingw32-gcc``), a native
+    win-x64       cross-compiled on Linux: mingw-w64 (``x86_64-w64-mingw32-gcc``, win32 thread
+                  model: Debian/Ubuntu's default; a posix one is refused), a native
                   C compiler (configure builds helper tools with it), nasm,
                   make, pkg-config. Win32 threads, static libgcc: no MinGW DLLs.
     macos-arm64   on an Apple Silicon Mac; macos-x64 on an Intel Mac. Xcode command line tools,
@@ -70,7 +71,7 @@ class Tarball:
     name: str
     version: str
     sha256: str
-    urls: tuple[str, ...]           # tried in order (mirrors)
+    urls: tuple[str, ...]           # tried in order (mirrors; the same bytes, maybe another name)
     license: str
     license_file: str               # in the tarball: copied to the build as LICENSE-<name>.txt
 
@@ -87,10 +88,12 @@ class Tarball:
 SF = "https://downloads.sourceforge.net/project"
 SOURCES = (
     Tarball("ffmpeg", "9.1", "1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde2433",
-            ("https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz",),
+            ("https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz",
+             "https://deb.debian.org/debian/pool/main/f/ffmpeg/ffmpeg_9.1.orig.tar.xz"),  # same bytes
             "LGPL-2.1-or-later (built as LGPL-3.0-or-later)", "LICENSE.md"),
     Tarball("lame", "3.101", "7578af6eebd578b2bd64e468fac4ae1f03670a7e028166e67f855674b9b6aeac",
-            (f"{SF}/lame/lame/3.101/lame-3.101.tar.gz",),
+            (f"{SF}/lame/lame/3.101/lame-3.101.tar.gz",
+             "https://master.dl.sourceforge.net/project/lame/lame/3.101/lame-3.101.tar.gz"),
             "LGPL-2.0-or-later", "COPYING"),
     Tarball("libogg", "1.3.6", "5c8253428e181840cd20d41f3ca16557a9cc04bad4a3d04cce84808677fa1061",
             ("https://downloads.xiph.org/releases/ogg/libogg-1.3.6.tar.xz",
@@ -342,11 +345,12 @@ def _fetch_to(url: str, part: Path) -> str:
     return h.hexdigest()
 
 
-def download(url: str, sha256: str, cache: Path) -> Path:
-    """``url`` into ``cache`` as ``<hash prefix>-<name>``, reused when a cached copy has the right
-    hash (also one stored under the plain name, as in the source archive)."""
+def download(url: str, sha256: str, cache: Path, name: str | None = None) -> Path:
+    """``url`` into ``cache`` as ``<hash prefix>-<name>`` (``name``: default the URL's), reused
+    when a cached copy has the right hash (also one stored under the plain name, as in the source
+    archive). An HTTP 4xx answer is not retried: the next mirror is."""
     cache.mkdir(parents=True, exist_ok=True)
-    base = os.path.basename(url.split("?", 1)[0])
+    base = name or os.path.basename(url.split("?", 1)[0])
     dest = cache / f"{sha256[:16]}-{base}"
     for cand in (dest, cache / base):
         if cand.is_file() and sha256_of(cand) == sha256:
@@ -360,6 +364,8 @@ def download(url: str, sha256: str, cache: Path) -> Path:
             break
         except NETWORK_ERRORS as exc:                       # network hiccup: retry
             part.unlink(missing_ok=True)
+            if isinstance(exc, urllib.error.HTTPError) and 400 <= exc.code < 500:
+                raise SystemExit(f"download failed: {url}: {exc}")    # gone: no use retrying
             if attempt == ATTEMPTS:
                 raise SystemExit(f"download failed: {url}: {exc}")
             print(f"  {exc}; retrying in {attempt * 5} s", flush=True)
@@ -376,7 +382,7 @@ def fetch(src: Tarball, cache: Path) -> Path:
     errors = []
     for url in src.urls:
         try:
-            path = download(url, src.sha256, cache)
+            path = download(url, src.sha256, cache, src.file)
         except SystemExit as exc:           # download failure or hash mismatch: next mirror
             errors.append(str(exc))
             continue
@@ -470,11 +476,32 @@ def compiler_version(target: str) -> str:
         out = subprocess.run([cc, "--version"], capture_output=True, text=True).stdout
     except OSError:
         return "unknown"
-    return out.splitlines()[0] if out else "unknown"
+    version = out.splitlines()[0] if out else "unknown"
+    if TARGETS[target]["os"] == "windows":
+        version += f", thread model {mingw_thread_model()}"
+    return version
+
+
+def mingw_thread_model() -> str:
+    """The MinGW compiler's thread model ("win32", "posix", "mcf"; "unknown")."""
+    try:
+        res = subprocess.run([f"{MINGW}-gcc", "-v"], capture_output=True, text=True)
+    except OSError:
+        return "unknown"
+    m = re.search(r"^Thread model: (\S+)", res.stdout + res.stderr, re.M)
+    return m.group(1) if m else "unknown"
 
 
 def build(target: str, dest: Path, cache: Path, work: Path, jobs: int) -> Path:
     spec = TARGETS[target]
+    # A posix-thread MinGW would link winpthreads statically: no DLL shows it, and its licence
+    # notice is not among the ones we ship. Only the win32 thread model links nothing extra.
+    if spec["os"] == "windows" and (model := mingw_thread_model()) != "win32":
+        raise SystemExit(f"{MINGW}-gcc has the {model} thread model, not win32 (Debian/Ubuntu: "
+                         f"the default x86_64-w64-mingw32-gcc-win32 alternative)")
+    if re.search(r"\s", str(work)):
+        raise SystemExit(f"the work folder must have no spaces (autoconf and ffmpeg's configure "
+                         f"refuse them): {work}")
     work.mkdir(parents=True, exist_ok=True)
     srcs = {}
     for src in SOURCES:

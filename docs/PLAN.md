@@ -263,9 +263,10 @@ source. Decision (user, 2026-12-01): attach the complete source to every release
   - [x] the first `desktop.yml` run of the ffmpeg source archive (real downloads, cargo
         vendor): green on the work branch and on `main` (329 MB, 271 crates);
   - [ ] keep each release's source archive as long as its .dmg files are downloadable;
-  - [ ] the Windows ffmpeg (LGPL-3.0) has the same source obligation and only links upstream
+  - [x] the Windows ffmpeg (LGPL-3.0) has the same source obligation and only links upstream
         (BtbN's changing build scripts). Decided 2026-12-01: our own minimal ffmpeg, see
-        "Own minimal LGPL ffmpeg" below;
+        "Own minimal LGPL ffmpeg" below (done on branch `own-ffmpeg`: one small source archive
+        for every target);
   - [ ] Nagare's copy of `import_client.py` to be updated once the port is released: announce it
         on github.com/ilkebabbaro/nagare;
   - [ ] release: version bump and dated CHANGELOG section, only on the user's explicit
@@ -340,7 +341,7 @@ against the local build.
   THIRD_PARTY must name the statically linked toolchain runtime (libgcc, mingw-w64 CRT).
   Not done: byte-identical binaries (the work path is in the configure line; R4 asks for the
   same configuration, not the same bytes).
-### Step 2 · CI and installers — status: done, waiting for the user's OK
+### Step 2 · CI and installers — status: done (confirmed by the user 2026-12-06)
 `desktop.yml` and `tests.yml` build and use our ffmpeg; `fetch_ffmpeg.py` loses the BtbN/Riedl
 pins; `ffmpeg_sources.py` makes the small archive; versions files and cargo vendoring removed.
 Checked by a work-branch run (installers, native tests on Windows/macOS with our ffmpeg).
@@ -384,6 +385,23 @@ Checked by a work-branch run (installers, native tests on Windows/macOS with our
     it with ffmpeg (full local suite green, 22/22 scripts).
   - Installers: about 44 MB (Windows), 46/51 MB (macOS arm64/x86_64); the ffmpeg in them is
     11 MB instead of 67-132 MB.
-### Step 3 · Docs and review — status: to do
+### Step 3 · Docs and review — status: in progress
 `packaging/desktop/README.md`, CHANGELOG, THIRD_PARTY texts; clean-context review of the whole
 diff; fixes; CI green.
+- Done (local, 2026-12-06):
+  - `packaging/desktop/README.md` (files, building, CI, contents, "ffmpeg and licenses", pins),
+    CHANGELOG (Unreleased), docstrings: no BtbN/Riedl left.
+  - THIRD_PARTY: Windows bundles `licenses/COPYING.MinGW-w64-runtime.txt` (mingw-w64 v11.0.1,
+    pinned by SHA-256) and names the MinGW runtime and libgcc (GCC Runtime Library Exception);
+    macOS names compiler-rt (Apache-2.0 with LLVM exceptions).
+  - Clean-context review (opus): no correctness or licence findings in the YAML/Python beyond:
+    the MinGW text not yet in git (now added); local macOS fallback build in a path with spaces
+    (work tree now in the temp folder, `build()` refuses spaces); wrong artifact name in an
+    error; THIRD_PARTY linking a non-existent release in branch builds (now only on tags,
+    `GITHUB_REF_TYPE`); a posix-thread MinGW could link winpthreads unseen (the build now needs
+    the win32 thread model, recorded in BUILDINFO); single-URL FFmpeg/LAME and retried 404s (a
+    4xx goes to the next mirror; Debian's `ffmpeg_9.1.orig.tar.xz` and SourceForge's master
+    host added, both checked byte-identical).
+  - Tests: `test_ffmpeg_build` 60/60, `test_ffmpeg_sources` 26/26 offline.
+- To do: CI on `own-ffmpeg` (the script changed: every ffmpeg is rebuilt), then merge to main;
+  each on the user's explicit "push".

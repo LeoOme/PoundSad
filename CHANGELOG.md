@@ -24,14 +24,16 @@ and versions follow [Semantic Versioning](https://semver.org/).
   - Installers: on an upgrade the Windows installer keeps the start-at-login setting, and asks a
     running PoundSad to quit instead of ending it (it waits for an unsaved-changes question).
     The macOS app signs its bundled ffmpeg too.
-  - The ffmpeg in the macOS builds is GPL: every release carries its complete source code
-    (`ffmpeg-9.1-macos-sources.tar`: FFmpeg, every library linked into it, the build scripts),
-    and the app's `ffmpeg/THIRD_PARTY.txt` links it.
+  - The bundled ffmpeg is PoundSad's own build: FFmpeg 9.1 with only what the app uses, about
+    11 MB, LGPL-3.0 on Windows and macOS. Every release carries its complete source code
+    (`ffmpeg-9.1-sources.tar`, about 27 MB: the release tarballs of FFmpeg and its libraries, and
+    the build script), and the app's `ffmpeg/THIRD_PARTY.txt` links it.
 - `--quit` asks a running PoundSad to quit normally (the Windows installer uses it).
 - CI: the test suite on Ubuntu, plus the real system backends on Windows and macOS Intel
   (`.github/workflows/tests.yml`) and, weekly, on macOS Apple silicon
-  (`.github/workflows/macos-arm64.yml`); installers built and tested on every `v*` tag
-  (`.github/workflows/desktop.yml`); Dependabot for the workflows' actions.
+  (`.github/workflows/macos-arm64.yml`), with the bundled ffmpeg running every audio pipeline of
+  the app; installers built and tested on every `v*` tag (`.github/workflows/desktop.yml`);
+  Dependabot for the workflows' actions.
 
 ## [0.3.0] — 2026-11-30
 

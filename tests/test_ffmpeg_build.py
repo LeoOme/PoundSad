@@ -32,8 +32,10 @@ check("six sources, unique names", sorted(names) == sorted(set(names)) and len(n
 check("every pin is a SHA-256", all(re.fullmatch(r"[0-9a-f]{64}", s.sha256) for s in bf.SOURCES))
 check("every URL is https and names its version",
       all(u.startswith("https://") and s.version in u for s in bf.SOURCES for u in s.urls))
-check("mirrors serve the same file name",
-      all(os.path.basename(u) == s.file for s in bf.SOURCES for u in s.urls))
+check("mirrors serve the same tarball (same name, or Debian's .orig of it)",
+      all(os.path.basename(u) in (s.file, f"{s.name}_{s.version}.orig.tar.{s.file.rsplit('.', 1)[1]}")
+          for s in bf.SOURCES for u in s.urls))
+check("FFmpeg and LAME have a second mirror", all(len(bf.BY_NAME[n].urls) >= 2 for n in ("ffmpeg", "lame")))
 check("top folders", [s.top for s in bf.SOURCES][:2] == ["ffmpeg-9.1", "lame-3.101"],
       [s.top for s in bf.SOURCES])
 spec_text = (Path(PROJECT) / "packaging" / "desktop" / "poundsad.spec").read_text(encoding="utf-8")
@@ -291,7 +293,34 @@ mirrors = bf.Tarball("t", "1", good_sha, ("https://x/bad/t-1.tar.xz", "https://x
 served["https://x/bad/t-1.tar.xz"] = [b"broken mirror"]
 served["https://x/good/t-1.tar.xz"] = [good]
 check("fetch: the next mirror after a bad one", bf.fetch(mirrors, TMP / "mcache").read_bytes() == good)
+import urllib.error  # noqa: E402
+gone = bf.Tarball("t", "1", good_sha, ("https://x/404/t-1.tar.xz", "https://x/deb/t_1.orig.tar.xz"),
+                  "MIT", "COPYING")
+served["https://x/404/t-1.tar.xz"] = [urllib.error.HTTPError("https://x/404/t-1.tar.xz", 404, "Not Found", {}, None),
+                                      OSError("must not be retried")]
+served["https://x/deb/t_1.orig.tar.xz"] = [good]
+got = bf.fetch(gone, TMP / "gcache")
+check("fetch: a 404 is not retried, the next mirror is; stored under the tarball's own name",
+      got.name == f"{good_sha[:16]}-t-1.tar.xz" and len(served["https://x/404/t-1.tar.xz"]) == 1, got.name)
 bf._fetch_to, bf.time.sleep = real_fetch_to, real_sleep
+
+# ------------------------------------------------------------------ build() preconditions
+real_model = bf.mingw_thread_model
+bf.mingw_thread_model = lambda: "posix"
+try:
+    bf.build("win-x64", TMP / "never", TMP / "nocache", TMP / "nowork", 1)
+    check("build: a posix-thread MinGW is refused", False)
+except SystemExit as exc:
+    check("build: a posix-thread MinGW is refused", "posix thread model" in str(exc)
+          and not (TMP / "nowork").exists())
+bf.mingw_thread_model = lambda: "win32"
+try:
+    bf.build("win-x64", TMP / "never", TMP / "nocache", TMP / "with space", 1)
+    check("build: a work folder with spaces is refused", False)
+except SystemExit as exc:
+    check("build: a work folder with spaces is refused", "no spaces" in str(exc)
+          and not (TMP / "with space").exists())
+bf.mingw_thread_model = real_model
 
 
 # ------------------------------------------------------------------ a real build

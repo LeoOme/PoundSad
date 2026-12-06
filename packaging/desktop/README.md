@@ -31,19 +31,20 @@ The macOS minimum is 14 (Sonoma) because the PySide6 6.12 wheels need it
 | Path | What it does |
 |---|---|
 | `build.py` | The single entry point: build, smoke test, installer test |
-| `fetch_ffmpeg.py` | Downloads the pinned ffmpeg build and checks its SHA-256 |
-| `ffmpeg_sources.py` | Builds the source archive of the GPL ffmpeg in the macOS builds |
-| `ffmpeg-macos/` | The build server's version list and configure line of each macOS ffmpeg |
+| `build_ffmpeg.py` | Builds our minimal LGPL ffmpeg from pinned release tarballs (self-contained) |
+| `ffmpeg_bundle.py` | Checks a build and makes the bundle's `ffmpeg/` folder with its licences |
+| `ffmpeg_sources.py` | Builds the source archive of that ffmpeg, attached to every release |
 | `make_icons.py` | `data/soundboard.svg` → `poundsad.ico`, `poundsad.icns` (PySide6 only) |
 | `poundsad.spec` | PyInstaller spec, shared by Windows, macOS and a Linux test build |
 | `launcher.py` | PyInstaller entry script (`soundboard.app.main()`) |
 | `windows/poundsad.iss` | Inno Setup 6 script |
 | `macos/build_dmg.sh` | Signs the app and makes the .dmg; notarizes it when configured |
 | `macos/entitlements.plist` | Hardened-runtime entitlements, used only with a Developer ID |
-| `licenses/` | GPLv3 and LGPLv3 texts, shipped in the bundle |
+| `licenses/` | GPLv3, LGPLv3 and MinGW-w64 runtime texts, shipped in the bundle |
 | `requirements.in` | Build dependencies (direct, pinned) |
 | `requirements.txt` | Generated from `requirements.in`: every dependency pinned, with hashes |
-| `../../.github/workflows/desktop.yml` | CI |
+| `../../.github/workflows/desktop.yml` | CI: installers and the ffmpeg source archive |
+| `../../.github/workflows/ffmpeg.yml` | CI: builds, checks and caches our ffmpeg (reused by the test workflows) |
 
 ## Installing
 
@@ -91,14 +92,24 @@ Requirements:
   [Inno Setup 6](https://jrsoftware.org/isdl.php) (`winget install JRSoftware.InnoSetup`).
   `build.py` finds `ISCC.exe` in the usual folders, or uses the path in the `ISCC` variable.
 - **macOS:** Python 3.10–3.13 from python.org or Homebrew, and the Xcode command line tools
-  (`xcode-select --install`) for `codesign`, `hdiutil` and `iconutil`. The build is for the
-  machine's own architecture. To build for Intel on Apple silicon, use an x86_64 Python under
-  Rosetta.
-- Network access: pip, and the ffmpeg download (cached in `build/desktop/cache`).
+  (`xcode-select --install`) for `codesign`, `hdiutil`, `iconutil` and the ffmpeg build, plus
+  `brew install nasm pkgconf`. The build is for the machine's own architecture. To build for
+  Intel on Apple silicon, use an x86_64 Python under Rosetta.
+- Network access: pip, and the ffmpeg source tarballs (cached in `build/desktop/cache/sources`).
+
+ffmpeg: on macOS `build.py` builds it the first time (about 10 minutes) into
+`build/desktop/ffmpeg-build-<target>/` and reuses it while `build_ffmpeg.py` is unchanged. The
+Windows ffmpeg is cross-compiled on Linux, so a Windows build needs one made there: the
+`ffmpeg-build-win-x64` artifact of a CI run, or, on Linux with mingw-w64 (in a container):
+
+```sh
+python packaging/desktop/build_ffmpeg.py --target win-x64 --dest build/desktop/ffmpeg-build-win-x64
+```
 
 `build.py` options:
 - `--no-installer`: stop after PyInstaller.
-- `--ffmpeg-dir DIR`: use a folder made by `fetch_ffmpeg.py`.
+- `--ffmpeg-build DIR`: bundle this `build_ffmpeg.py --dest` folder (checked first: current
+  pins and script, LGPL, only system libraries).
 - `--no-ffmpeg`: bundle no ffmpeg. The app then uses the one on `PATH`.
 - `--dist` / `--build-dir`: output folders. The defaults are `dist/` and `build/desktop/`, which
   `.gitignore` already ignores.
@@ -107,7 +118,8 @@ Requirements:
 The steps also work one at a time:
 
 ```sh
-python packaging/desktop/fetch_ffmpeg.py --dest build/desktop/ffmpeg     # --list: the pins
+python packaging/desktop/build_ffmpeg.py --target macos-arm64 --dest build/desktop/ffmpeg-build  # --list: the pins
+python packaging/desktop/ffmpeg_bundle.py --build build/desktop/ffmpeg-build --dest build/desktop/ffmpeg
 python packaging/desktop/make_icons.py --out build/desktop/icons
 POUNDSAD_FFMPEG_DIR=build/desktop/ffmpeg POUNDSAD_ICON_DIR=build/desktop/icons \
     pyinstaller --noconfirm --clean packaging/desktop/poundsad.spec
@@ -137,13 +149,26 @@ The test fails in any of these cases:
 ## What CI does
 
 [`.github/workflows/desktop.yml`](../../.github/workflows/desktop.yml) runs on **workflow_dispatch**
-(Actions → Desktop installers → Run workflow) and on **`v*` tag pushes**. It has three jobs:
-`windows-2025`, `macos-26` (arm64) and `macos-15-intel` (x86_64). Each job:
+(Actions → Desktop installers → Run workflow), on **`v*` tag pushes**, and on work branches that
+change the packaging.
+
+First it calls [`ffmpeg.yml`](../../.github/workflows/ffmpeg.yml), which builds our ffmpeg for
+each target: `win-x64` cross-compiled on `ubuntu-24.04` (mingw-w64), `macos-arm64` on
+`macos-26`, `macos-x64` on `macos-15-intel`. A build is cached per target and version of
+`build_ffmpeg.py` and `ffmpeg.yml`, so it is only rebuilt when those change. Every run checks it
+with `tests/test_ffmpeg_build.py` (on macOS also every audio pipeline of the app) and uploads it
+as the artifact `ffmpeg-build-<target>`; a failed build uploads its log as `ffmpeg-log-<target>`.
+The test workflows (`tests.yml`, `macos-arm64.yml`) call it too, and run the app's pipelines
+with that ffmpeg on Windows and macOS.
+
+Then three installer jobs: `windows-2025`, `macos-26` (arm64) and `macos-15-intel` (x86_64).
+Each job:
 
 1. sets up Python 3.12 (`actions/setup-python`, with the pip cache on `requirements.txt`);
 2. on tags, checks that the tag is `v` + `__version__` in `soundboard/__init__.py`;
-3. installs `requirements.txt`, and restores the ffmpeg download cache;
-4. runs `build.py --smoke-test`, which does fetch → icons → PyInstaller → smoke test → installer;
+3. installs `requirements.txt`, and downloads its `ffmpeg-build-<target>` artifact;
+4. runs `build.py --smoke-test --ffmpeg-build …`, which does ffmpeg folder → icons →
+   PyInstaller → smoke test → installer;
 5. runs `build.py test-installer`:
    - **Windows:** a silent per-user install into a temporary folder with a space in its name. It
      checks the Run value and the `soundpad` handler, smoke-tests the installed app, uninstalls
@@ -153,9 +178,9 @@ The test fails in any of these cases:
      smoke-tests the copy.
 6. uploads the installer and its `.sha256` file as the artifact `installer-<name>` (kept 30 days).
 
-A separate Linux job builds the source archive of the macOS ffmpeg with `ffmpeg_sources.py`
-(see [ffmpeg and licenses](#ffmpeg-and-licenses)). It uploads the archive as the artifact
-`ffmpeg-sources` (kept 30 days, like the installers).
+A separate Linux job builds the source archive of that ffmpeg with `ffmpeg_sources.py`, with
+the `BUILDINFO.txt` of the three builds (see [ffmpeg and licenses](#ffmpeg-and-licenses)). It
+uploads the archive as the artifact `ffmpeg-sources` (kept 30 days, like the installers).
 
 On a tag, a last job attaches every installer, the ffmpeg source archive and their checksums to
 the GitHub Release of the tag. It runs only when every build and the source archive succeeded.
@@ -187,8 +212,9 @@ macOS    PoundSad.app/Contents/MacOS/PoundSad
 
 Under `sys._MEIPASS`:
 - `soundboard/…` and `soundboard/locales/it/*.json`: `i18n.py` finds them next to itself.
-- `ffmpeg/ffmpeg(.exe)`, with `THIRD_PARTY.txt`, `LICENSE-ffmpeg.txt` and the GPL/LGPL texts.
-  `platform_support.ffmpeg_exe()` looks here first.
+- `ffmpeg/ffmpeg(.exe)`, with `THIRD_PARTY.txt`, `BUILDINFO.txt`, `LICENSE-<library>.txt`
+  for FFmpeg and each library in it, the GPL/LGPL texts and, on Windows, the MinGW-w64 runtime
+  notices. `platform_support.ffmpeg_exe()` looks here first.
 - `data/soundboard.svg`.
 - `licenses/`: PoundSad's MIT license, the LGPLv3/GPLv3 texts, the Python license, and
   `THIRD_PARTY.txt`, which lists Qt, PySide6, the FFmpeg libraries of Qt Multimedia, Python
@@ -199,8 +225,8 @@ Under `sys._MEIPASS`:
   - The spec excludes the other Qt modules (WebEngine, 3D, Charts, Pdf, Sql, Test and others).
   - It drops the virtual keyboard and PDF plugins, and the Qt translations other than Italian.
 
-The Windows `ffmpeg.exe` alone is 132 MB, and about 40 MB inside the compressed setup program.
-The macOS ffmpeg is 67 MB (arm64) or 95 MB (x86_64).
+The bundled ffmpeg is about 11 MB on every target (the third-party builds used before were
+67–132 MB). The installers are about 44 MB (Windows) and 46/51 MB (macOS arm64/x86_64).
 
 The installers and the app share these identifiers. If any of them changes, change it in both
 places:
@@ -226,51 +252,57 @@ in the spec turns this off.
 ## ffmpeg and licenses
 
 PoundSad (MIT) runs ffmpeg as a separate program. Shipping it next to the app is aggregation:
-the MIT license of the app does not change. The ffmpeg license text and a pointer to its source
-code ship with it, in `ffmpeg/THIRD_PARTY.txt`. For the macOS builds (GPL), that pointer is
-the source archive attached to the release; see below.
+the MIT license of the app does not change.
 
-| Target | Build | Version | License |
-|---|---|---|---|
-| `win-x64` | [BtbN/FFmpeg-Builds](https://github.com/BtbN/FFmpeg-Builds) `autobuild-2026-10-31-12-59`, `win64-lgpl-9.0` (static) | n9.0.2-39-g7adfbe40dc | LGPL-3.0 |
-| `macos-arm64` | [Martin Riedl's build server](https://ffmpeg.martin-riedl.de), release `1795207104_9.1` (static) | 9.1 | GPL-3.0 |
-| `macos-x64` | Martin Riedl's build server, release `1795212433_9.1` (static) | 9.1 | GPL-3.0 |
+The installers bundle our own ffmpeg build, made by `build_ffmpeg.py` in CI. It is FFmpeg 9.1
+with only what PoundSad uses:
+- every demuxer, parser and audio decoder, but no video decoders (the app always passes `-vn`);
+- every audio filter except external ones (`rubberband` is GPL, so the app falls back to
+  `atempo`/`asetrate` for pitch and speed);
+- the export encoders (`libmp3lame`, `libvorbis`, `libopus`, `flac`, `aac`, `pcm_s16le`) and
+  their muxers;
+- the `file` and `pipe` protocols, and only the `ffmpeg` program.
 
-Every download is a fixed release URL pinned to its SHA-256 (`fetch_ffmpeg.py --list`):
-- BtbN keeps month-end builds for two years.
-- Martin Riedl's versioned release folders stay online (the 7.1 builds from January 2025 still
-  download).
+It links statically these release tarballs, each pinned by SHA-256 (`build_ffmpeg.py --list`):
 
-The Windows build is the LGPL variant. It still has every encoder the export needs:
-- `libmp3lame` (LGPL), `libvorbis` and `libopus` (BSD);
-- the native `aac`, `flac` and `pcm_s16le` encoders.
+| Source | Version | License |
+|---|---|---|
+| FFmpeg | 9.1 | LGPL-2.1-or-later, built with `--enable-version3` |
+| LAME | 3.101 | LGPL-2.0-or-later |
+| libogg | 1.3.6 | BSD-3-Clause |
+| libvorbis | 1.3.7 | BSD-3-Clause |
+| Opus | 1.6.1 | BSD-3-Clause |
+| zlib | 1.4 | Zlib |
 
-No LGPL static build exists for macOS, so the macOS builds are GPL-3.0. They include x264/x265,
-which PoundSad doesn't use.
+Nothing GPL-only or non-free is enabled, so the program as a whole is **LGPL-3.0-or-later** on
+every target, like the bundled Qt. It depends only on the operating system's libraries:
+`build_ffmpeg.py` refuses a build that links anything else, has the wrong CPU, or (macOS) needs
+a newer macOS than the app's 14. Windows uses Win32 threads and a static libgcc, so there is no
+MinGW DLL; the build needs a MinGW compiler with the win32 thread model (Ubuntu's default) and
+refuses a posix one, which would link winpthreads in silently.
 
-**Source code of the macOS ffmpeg.** Whoever distributes a GPL program must also make its
-complete source available. A link to upstream isn't enough: if the build server dropped the
-build or changed its scripts, the link would no longer lead to the right code. So every release
-carries `ffmpeg-9.1-macos-sources.tar` (about 300 MB), made by `ffmpeg_sources.py`:
-- FFmpeg 9.1 and the source of each of the 32 libraries linked into it, as downloaded from
-  upstream, each pinned by SHA-256 (forge-generated archives by a digest of their content);
-- Martin Riedl's build scripts, at the commit that made the builds;
-- the Rust crates of rav1e (`cargo vendor --locked`);
-- the build server's version lists (`ffmpeg-macos/`), a README and `SHA256SUMS`.
+The bundle's `ffmpeg/` folder holds every license involved: `LICENSE-<library>.txt` from each
+tarball (the BSD licenses ask for their text in binary copies), the GPLv3/LGPLv3 texts, and on
+Windows the notices of the MinGW-w64 runtime start-up code the compiler links in
+(`licenses/COPYING.MinGW-w64-runtime.txt`, mingw-w64 v11.0.1). Its `THIRD_PARTY.txt` names
+them all and links the source archive: in the build of a `v*` tag, the file attached to that
+release; in other builds (branches, local), the releases page.
 
-Both macOS builds come from the same sources, so one archive covers them. x264 has no releases:
-the build scripts download its master branch, and the binary doesn't record the commit. The
-archive has the master commit at the build date (unchanged from September 2025 to after the
-builds). The app's `THIRD_PARTY.txt` links the archive of its own release.
+**Source code.** The LGPL asks whoever distributes the program to make its complete source
+available. Every release carries `ffmpeg-9.1-sources.tar` (about 27 MB), made by
+`ffmpeg_sources.py`:
+- the six tarballs above, unchanged, in `upstream/`;
+- `build_ffmpeg.py`, which is self-contained (standard library only);
+- `BUILDINFO-<target>.txt` of each release build: configure line, compiler, the script's SHA-256;
+- a README with the rebuild steps, and `SHA256SUMS`.
 
-Old releases must keep their source archive while their .dmg files are downloadable.
+The archive is byte-for-byte reproducible. `python3 build_ffmpeg.py --target … --dest out
+--cache upstream` rebuilds from it without network access; that was checked for `win-x64`
+(same configure line, sources and compiler). Old releases must keep their source archive while
+their installers are downloadable.
 
-Not covered yet: the Windows ffmpeg is LGPL-3.0, which builds on the GPLv3 and asks the same
-for its source. Its `THIRD_PARTY.txt` points to the FFmpeg commit and to BtbN's build scripts,
-which change over time; it has no archive of its own (open item in `docs/PLAN.md`).
-
-The binaries are static (macOS: only system libraries, minimum macOS 12). They don't depend on
-the bundled Qt: Qt Multimedia ships its own FFmpeg libraries (LGPL-2.1+).
+The program doesn't depend on the bundled Qt: Qt Multimedia ships its own FFmpeg libraries
+(LGPL-2.1+). Linux packages use the distribution's ffmpeg.
 
 ## Signing, SmartScreen and Gatekeeper
 
@@ -319,17 +351,17 @@ complete removal.
 
 ## Updating the pins
 
-- **ffmpeg:** pick a new release on the source pages above. Copy its URL and SHA-256 into
-  `TARGETS` in `fetch_ffmpeg.py`. BtbN shows the hash as `digest` in the release API; Martin
-  Riedl publishes `ffmpeg.zip.sha256`. Then:
-  - run `fetch_ffmpeg.py --target … --dest /tmp/x` for each target;
-  - check the encoders: run `ffmpeg -hide_banner -encoders` on the target system, or read
-    `codecs.txt` on the build server;
-  - update the table above. The CI cache key follows `fetch_ffmpeg.py`, so CI downloads the new
-    build;
-  - for a new macOS build, pin its sources too: the steps are at the top of
-    `ffmpeg_sources.py`, and `tests/test_ffmpeg_sources.py` checks the pins against the build
-    server's version list.
+- **ffmpeg and its libraries:** in `SOURCES` of `build_ffmpeg.py`, change the version, URLs and
+  SHA-256 of the release tarball. Check the hash against the project's own signature or checksum
+  list (FFmpeg, zlib and libvorbis sign their releases; xiph publishes `SHA256SUMS`). Then:
+  - build `linux` locally (in a container) and run `tests/test_ffmpeg_build.py` with
+    `POUNDSAD_FFMPEG_BUILD` pointing at it: every supported format, edit, effect and export;
+  - update the table above. The CI cache key follows `build_ffmpeg.py`, so CI rebuilds every
+    target, and `check_build` refuses builds made by the old script;
+  - a new FFmpeg version also renames the source archive (`ffmpeg-<version>-sources.tar`).
+- **MinGW-w64 runtime notices:** when the CI runner's mingw-w64 changes major version, replace
+  `licenses/COPYING.MinGW-w64-runtime.txt` with that release's text and update its SHA-256 in
+  `ffmpeg_bundle.py`.
 - **PySide6 / PyInstaller:** update `requirements.in`, then regenerate `requirements.txt` (the
   command is at the top of `requirements.in`). If the PySide6 macOS wheels change
   their minimum macOS, update `MAC_MIN_SYSTEM` in `poundsad.spec`.

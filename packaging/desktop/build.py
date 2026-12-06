@@ -82,12 +82,16 @@ def bundle_ffmpeg(build: Path, target: str | None, ffmpeg_build: Path | None) ->
             if not IS_MAC or target != ffmpeg_bundle.host_target():
                 raise SystemExit(f"{exc}\nno {target} ffmpeg build: pass --ffmpeg-build DIR, a "
                                  f"build_ffmpeg.py --dest folder (win-x64: built on Linux; CI: "
-                                 f"the ffmpeg-{target} artifact), or --no-ffmpeg")
+                                 f"the ffmpeg-build-{target} artifact), or --no-ffmpeg")
             print(f"{exc}: building it", flush=True)
-            build_ffmpeg.main(["--target", target, "--dest", str(ffmpeg_build),
-                               "--work", str(build / f"ffmpeg-work-{target}")])
+            # (work tree in the temporary folder: the build refuses paths with spaces)
+            build_ffmpeg.main(["--target", target, "--dest", str(ffmpeg_build)])
     dest = build / f"ffmpeg-{target}"
-    ffmpeg_bundle.bundle(ffmpeg_build, dest, app_version=version(), target=target)
+    # THIRD_PARTY.txt links the source archive of this version's release only in the build of
+    # its tag; other builds (branches, local) may not have a release: the releases page.
+    tagged = os.environ.get("GITHUB_REF_TYPE") == "tag"
+    ffmpeg_bundle.bundle(ffmpeg_build, dest, app_version=version() if tagged else None,
+                         target=target)
     return dest
 
 

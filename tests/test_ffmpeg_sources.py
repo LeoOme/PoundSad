@@ -129,9 +129,10 @@ dest = TMP / "bundle"
 exe = fb.bundle(win, dest, app_version="1.2.3", target="win-x64")
 names = sorted(p.name for p in dest.iterdir())
 want = sorted(["ffmpeg.exe", "BUILDINFO.txt", "COPYING.GPLv3.txt", "COPYING.LGPLv3.txt",
-               "THIRD_PARTY.txt"] + [f"LICENSE-{s.name}.txt" for s in bf.SOURCES])
-check("bundle: program, BUILDINFO, every licence, THIRD_PARTY; old files gone", names == want,
-      names)
+               "COPYING.MinGW-w64-runtime.txt", "THIRD_PARTY.txt"]
+              + [f"LICENSE-{s.name}.txt" for s in bf.SOURCES])
+check("bundle: program, BUILDINFO, every licence, MinGW notices, THIRD_PARTY; old files gone",
+      names == want, names)
 check("bundle: the program copied", exe == dest / "ffmpeg.exe" and exe.read_bytes() == b"\0program\0")
 if os.name != "nt":
     check("bundle: executable", os.access(exe, os.X_OK))
@@ -139,12 +140,14 @@ tp = (dest / "THIRD_PARTY.txt").read_text(encoding="utf-8")
 check("THIRD_PARTY: licence, libraries, the release's source archive",
       "LGPL-3.0-or-later" in tp and all(f"LICENSE-{s.name}.txt" in tp for s in bf.SOURCES)
       and f"https://github.com/LeoOme/PoundSad/releases/download/v1.2.3/{bf.SOURCE_ARCHIVE}" in tp
-      and "no GPL-only or non-free" in tp)
+      and "no GPL-only or non-free" in tp
+      and "MinGW-w64 runtime" in tp and "GCC Runtime Library Exception" in tp)
 check("THIRD_PARTY without a version: the releases page",
       "/releases (the release you downloaded" in fb.third_party_text("macos-x64"))
-check("bundle: GPL/LGPL texts are the pinned ones",
+check("bundle: GPL/LGPL/MinGW texts are the pinned ones",
       all(hashlib.sha256((dest / n).read_bytes().replace(b"\r\n", b"\n")).hexdigest() == sha
-          for n, (_o, sha) in fb.LICENSE_TEXTS.items()))
+          for n, (_o, sha) in {**fb.LICENSE_TEXTS, **fb.TARGET_LICENSE_TEXTS["win-x64"]}.items()))
+check("every target has a toolchain note", set(fb.TOOLCHAIN_NOTE) == set(fb.TARGETS))
 for case, args in (("another target", (win, TMP / "b1", None, "macos-arm64")),
                    ("a linux test build", (make_build("b-linux", "linux"), TMP / "b2", None, None))):
     try:
@@ -153,8 +156,10 @@ for case, args in (("another target", (win, TMP / "b1", None, "macos-arm64")),
     except SystemExit:
         check(f"bundle: {case} refused", not args[1].exists())
 fb.bundle(mac, TMP / "b-mac-out", None)
-check("bundle: macOS program without .exe",
-      (TMP / "b-mac-out" / "ffmpeg").is_file() and not (TMP / "b-mac-out" / "ffmpeg.exe").exists())
+check("bundle: macOS program without .exe, no MinGW notices",
+      (TMP / "b-mac-out" / "ffmpeg").is_file() and not (TMP / "b-mac-out" / "ffmpeg.exe").exists()
+      and not (TMP / "b-mac-out" / "COPYING.MinGW-w64-runtime.txt").exists()
+      and "compiler-rt" in (TMP / "b-mac-out" / "THIRD_PARTY.txt").read_text(encoding="utf-8"))
 lic_dir = TMP / "lic"
 shutil.copytree(fb.LICENSE_DIR, lic_dir)
 (lic_dir / "COPYING.GPLv3.txt").write_bytes(b"changed")

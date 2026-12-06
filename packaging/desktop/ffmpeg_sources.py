@@ -84,7 +84,8 @@ Contents:
 {rows}
 
 How to rebuild (Python 3.10 or later; a C toolchain, make, pkg-config, nasm on x86-64):
-  win-x64       on Linux, with mingw-w64 (x86_64-w64-mingw32-gcc):
+  win-x64       on Linux, with mingw-w64 (x86_64-w64-mingw32-gcc, win32 thread model) and a
+                native gcc:
                   python3 build_ffmpeg.py --target win-x64 --dest out --cache upstream
   macos-arm64   on an Apple silicon Mac, macos-x64 on an Intel Mac, with the Xcode command
                 line tools:
@@ -95,9 +96,11 @@ ffmpeg with PoundSad, replace the program in the app's ffmpeg folder, or set the
 SOUNDBOARD_FFMPEG environment variable to its path.
 
 Not included: build tools that are not part of the program (the compiler, make, nasm,
-pkg-config), and the operating system's own libraries it uses (on Windows the system DLLs; on
-macOS libSystem and the system frameworks). The C runtime start-up code and libgcc that the
-compiler links into the Windows program come with the mingw-w64 toolchain.
+pkg-config), the operating system's own libraries it uses (on Windows the system DLLs; on
+macOS libSystem and the system frameworks), and the compiler's runtime it links in: on Windows
+the MinGW-w64 runtime start-up code and libgcc (mingw-w64 and GCC, versions in
+BUILDINFO-win-x64.txt; sources at https://www.mingw-w64.org/ and https://gcc.gnu.org/), on
+macOS Apple clang's compiler-rt builtins. The app's ffmpeg/THIRD_PARTY.txt names their licences.
 
 SHA256SUMS lists the SHA-256 of every file in this archive.
 """

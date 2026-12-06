@@ -14,6 +14,7 @@ only system libraries). Output (``--dest``):
     LICENSE-<library>.txt    the licence of FFmpeg and of each library linked into it
     COPYING.GPLv3.txt        the GPLv3 text (the LGPLv3 builds on it)
     COPYING.LGPLv3.txt       the LGPLv3 text (also the licence of the bundled Qt/PySide6)
+    COPYING.MinGW-w64-runtime.txt   (win-x64) the notices of the MinGW-w64 runtime linked in
     THIRD_PARTY.txt          what it is, its licences, and where its complete source is
 
 Standard library only.
@@ -46,6 +47,28 @@ LICENSE_TEXTS = {   # file name -> (origin, sha256)
     "COPYING.LGPLv3.txt": ("https://www.gnu.org/licenses/lgpl-3.0.txt",
                            "e3a994d82e644b03a792a930f574002658412f62407f5fee083f2555c5f23118"),
 }
+# Texts only some targets need. The Windows program links the MinGW-w64 runtime's start-up code
+# statically; some of its parts ask for their notices in binary copies. The text is
+# COPYING.MinGW-w64-runtime/ of mingw-w64 v11.0.1 (Ubuntu 24.04's, the CI toolchain), from
+# mingw-w64-v11.0.1.tar.bz2 (SHA-256 3f66bce069ee8bed7439a1a13da7cb91a5e67ea6170f21317ac7f5794625ee10).
+TARGET_LICENSE_TEXTS = {
+    "win-x64": {
+        "COPYING.MinGW-w64-runtime.txt": (
+            "https://downloads.sourceforge.net/project/mingw-w64/mingw-w64/mingw-w64-release/"
+            "mingw-w64-v11.0.1.tar.bz2",
+            "e9b2dc02451ea29092a1f25fa0f3c07207ed421f1807dffb0c4e6dce69dee7bd"),
+    },
+}
+# What the compiler links into the program besides FFmpeg and the libraries (THIRD_PARTY.txt).
+TOOLCHAIN_NOTE = {
+    "win-x64": "the MinGW-w64 runtime's start-up code (its notices: COPYING.MinGW-w64-runtime.txt)\n"
+               "  and libgcc (GPL-3.0 with the GCC Runtime Library Exception, which sets no\n"
+               "  condition on the program), from the mingw-w64 cross compiler (BUILDINFO.txt).",
+    "macos-arm64": "Apple clang's compiler-rt builtins (Apache-2.0 with LLVM exceptions, which\n"
+                   "  need no notice in a compiled program); the macOS system libraries are linked\n"
+                   "  dynamically.",
+}
+TOOLCHAIN_NOTE["macos-x64"] = TOOLCHAIN_NOTE["macos-arm64"]
 
 
 def host_target() -> str | None:
@@ -82,6 +105,8 @@ License of the program as a whole: LGPL-3.0-or-later (COPYING.LGPLv3.txt, which 
 COPYING.GPLv3.txt). It contains no GPL-only or non-free component. BUILDINFO.txt lists the
 exact sources (SHA-256), the configure line and the compiler.
 
+Also linked in by the compiler: {TOOLCHAIN_NOTE[target]}
+
 Source code:
   The complete corresponding source code (FFmpeg, every library above, and the script that
   built them, packaging/desktop/build_ffmpeg.py) is the file {bf.SOURCE_ARCHIVE},
@@ -112,7 +137,7 @@ def bundle(build_dir: Path, dest: Path, app_version: str | None = None,
     if built not in TARGETS:
         raise SystemExit(f"{build_dir}: a {built} build is for the tests, not for an installer")
     texts = {}
-    for name, (_origin, sha) in LICENSE_TEXTS.items():
+    for name, (_origin, sha) in {**LICENSE_TEXTS, **TARGET_LICENSE_TEXTS.get(built, {})}.items():
         texts[name] = (LICENSE_DIR / name).read_bytes()
         # (compared with LF line ends: a Windows checkout may have turned them into CRLF)
         if hashlib.sha256(texts[name].replace(b"\r\n", b"\n")).hexdigest() != sha:
