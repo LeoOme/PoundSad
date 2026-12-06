@@ -10,6 +10,7 @@ import os
 import struct
 import subprocess
 import sys
+import tempfile
 import time
 import wave
 
@@ -81,9 +82,35 @@ def require_no_user_instance() -> None:
 
 
 def make_tone(path: str, freq: int = 440, secs: float = 1.0, extra_args=()) -> str:
-    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i",
-                    f"sine=frequency={freq}:duration={secs}", "-ac", "2", *extra_args, path],
-                   check=True)
+    """A sine tone at ``path``: 44.1 kHz, stereo, 16 bit, amplitude 1/8 (like ffmpeg's lavfi
+    ``sine``). A plain .wav is written with the standard library; any other format is converted
+    from one by ffmpeg (with ``extra_args`` before the output). No lavfi: it works with any
+    ffmpeg, also PoundSad's own build on Windows/macOS CI, which has no lavfi device."""
+    rate = 44100
+    amp = 32767 / 8
+    pcm = bytearray()
+    for i in range(int(round(rate * secs))):
+        pcm += struct.pack("<hh", *(int(amp * math.sin(2 * math.pi * freq * i / rate)),) * 2)
+
+    def write_wav(target: str) -> None:
+        with wave.open(target, "wb") as w:
+            w.setnchannels(2)
+            w.setsampwidth(2)
+            w.setframerate(rate)
+            w.writeframes(bytes(pcm))
+
+    if path.lower().endswith(".wav") and not extra_args:
+        write_wav(path)
+        return path
+    # the source outside the target folder: tests watch some of them (imports)
+    fd, src = tempfile.mkstemp(suffix=".wav", prefix="sb_tone_")
+    os.close(fd)
+    try:
+        write_wav(src)
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", src, "-ac", "2", *extra_args, path],
+                       check=True)
+    finally:
+        os.remove(src)
     return path
 
 
