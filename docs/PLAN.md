@@ -340,7 +340,7 @@ against the local build.
   THIRD_PARTY must name the statically linked toolchain runtime (libgcc, mingw-w64 CRT).
   Not done: byte-identical binaries (the work path is in the configure line; R4 asks for the
   same configuration, not the same bytes).
-### Step 2 · CI and installers — status: in progress
+### Step 2 · CI and installers — status: done, waiting for the user's OK
 `desktop.yml` and `tests.yml` build and use our ffmpeg; `fetch_ffmpeg.py` loses the BtbN/Riedl
 pins; `ffmpeg_sources.py` makes the small archive; versions files and cargo vendoring removed.
 Checked by a work-branch run (installers, native tests on Windows/macOS with our ffmpeg).
@@ -371,8 +371,19 @@ Checked by a work-branch run (installers, native tests on Windows/macOS with our
   alone with no network (`--cache upstream`) -> same configure line, sources, compiler, size.
   Found on the way: a cross build also needs a native gcc (configure's helper tools); the
   runner has one, `ffmpeg.yml` now installs it explicitly.
-- To do: the work-branch run (macOS builds for the first time, Windows pipelines, installers,
-  sources job), on the user's "push".
+- Work branch `own-ffmpeg` (2026-12-06), all green:
+  - Desktop installers: the three ffmpeg builds (macOS for the first time: arm64 and x86_64
+    built natively, 127/127 pipelines each), the three installers with their smoke tests (the
+    bundled ffmpeg answers `ffmpeg version 9.1-poundsad`), the sources job (`ffmpeg-sources`,
+    27 MB, with the three BUILDINFO files).
+  - Tests: Linux, and the native jobs with our ffmpeg (from the cache): Windows x64 and macOS
+    x86_64 run every pipeline of the app with it, 127/127 each. Nagare integration (manual run
+    on the branch): both jobs green.
+  - First run failed in the native jobs: `tests/_util.make_tone` used ffmpeg's lavfi device,
+    which our build lacks. It now writes the tone with the standard library and only converts
+    it with ffmpeg (full local suite green, 22/22 scripts).
+  - Installers: about 44 MB (Windows), 46/51 MB (macOS arm64/x86_64); the ffmpeg in them is
+    11 MB instead of 67-132 MB.
 ### Step 3 · Docs and review — status: to do
 `packaging/desktop/README.md`, CHANGELOG, THIRD_PARTY texts; clean-context review of the whole
 diff; fixes; CI green.
