@@ -260,12 +260,90 @@ source. Decision (user, 2026-12-01): attach the complete source to every release
     - a physical hotkey press;
     - Windows installer: an upgrade over an installed PoundSad (start-at-login checkbox) and
       the unsaved-changes path when it closes the app;
-  - [ ] the first `desktop.yml` run of the ffmpeg source archive (real downloads, cargo
-        vendor) on a work branch;
+  - [x] the first `desktop.yml` run of the ffmpeg source archive (real downloads, cargo
+        vendor): green on the work branch and on `main` (329 MB, 271 crates);
   - [ ] keep each release's source archive as long as its .dmg files are downloadable;
   - [ ] the Windows ffmpeg (LGPL-3.0) has the same source obligation and only links upstream
-        (BtbN's changing build scripts): no archive yet, to decide (review 2026-12-01);
+        (BtbN's changing build scripts). Decided 2026-12-01: our own minimal ffmpeg, see
+        "Own minimal LGPL ffmpeg" below;
   - [ ] Nagare's copy of `import_client.py` to be updated once the port is released: announce it
         on github.com/ilkebabbaro/nagare;
   - [ ] release: version bump and dated CHANGELOG section, only on the user's explicit
         "pubblica". A `v*` tag now also builds and attaches the Windows/macOS installers.
+
+# Own minimal LGPL ffmpeg for Windows and macOS (size L)
+
+## Goal
+The installers bundle third-party ffmpeg builds: BtbN win64-lgpl (63 libraries, ~90 sources
+pinned by git commit on 11 hosts, Rust, the mingw toolchain) and Martin Riedl's GPL macOS build
+(the 329 MB source archive). Their complete corresponding source is large and fragile to
+collect. PoundSad needs far less: build ffmpeg ourselves in CI from a handful of release
+tarballs, so the binary is LGPL-3.0 on every OS and its complete source is a small archive.
+Decision (user, 2026-12-01): option 1 of three (vs replicating BtbN's sources, or deferring),
+for both Windows and macOS. Linux keeps using the distribution's ffmpeg (unchanged).
+
+## What the app needs from ffmpeg (from `soundboard/`)
+- Input: the audio of every `config.SUPPORTED_MEDIA_EXTS` file (audio and video containers,
+  always `-vn -sn -dn`): all native demuxers, audio decoders and parsers. No video decoders.
+- Filters (`audio_engine.py`, `waveform.py`): the native audio filters; `rubberband` stays off
+  (GPL), the app already falls back when `-filters` doesn't list it.
+- Export: libmp3lame, libvorbis, libopus, flac, aac, pcm_s16le; muxers mp3, ogg, opus, wav,
+  flac, ipod; plus s16le in/out on pipes. Protocols: file and pipe only (downloads are Python).
+
+## Decisions
+- D1 Sources: FFmpeg 9.1, LAME 3.101, libogg 1.3.6, libvorbis 1.3.7, Opus 1.6.1, zlib 1.4
+  release tarballs, pinned by SHA-256 (checked 2026-12-01 against the upstream GPG signatures
+  of FFmpeg, zlib and libvorbis, xiph's SHA256SUMS, SourceForge's SHA-1 of LAME); built static,
+  `--disable-autodetect`, nothing else linked but the OS libraries. LAME 4.0 (2026-11-06) is too
+  new: 3.101 is the last of the stable series.
+- D2 Configure profile: `--disable-everything`, then enable all demuxers, audio decoders,
+  parsers and audio filters, the export encoders/muxers above, file/pipe protocols; only the
+  `ffmpeg` program. Licence stays LGPL (no `--enable-gpl`/`nonfree`).
+- D3 Windows: cross-compiled on Ubuntu with mingw-w64, `--enable-w32threads` (no winpthreads),
+  static libgcc. macOS: native clang on the arm64 and x86_64 runners, minimum macOS 14 (the app's).
+- D4 One script, `packaging/desktop/build_ffmpeg.py` (targets win-x64, macos-arm64,
+  macos-x64, linux for tests), reusing the download/pin code of `fetch_ffmpeg.py`.
+- D5 CI builds it once per pin change (actions/cache keyed on the script); installers and the
+  native test jobs use that build instead of downloading BtbN/Riedl.
+- D6 Source archive: `ffmpeg-<ver>-sources.tar`, one for all targets: the 5 tarballs, the build
+  script, README (how to rebuild, toolchain versions) and SHA256SUMS. Attached to every release.
+
+## Requirements
+- R1 The built ffmpeg decodes every supported extension (fixtures made by the system ffmpeg),
+  runs every filter chain the app builds, and exports every format: a test checks it.
+- R2 `ffmpeg -version` shows no `--enable-gpl`/`--enable-nonfree`; Windows `ffmpeg.exe` imports
+  only Windows system DLLs, macOS `ffmpeg` only `/usr/lib` and `/System` (checked in CI).
+- R3 Installers bundle it with LGPL texts and a THIRD_PARTY.txt linking the source archive.
+- R4 The source archive is reproducible and rebuilds the same configuration (README steps).
+- R5 Existing CI (Tests, desktop.yml, Nagare) stays green.
+
+## Steps
+### Step 1 · Build script and local verification — status: done (confirmed by the user 2026-12-06)
+`build_ffmpeg.py` with pins and the profile; linux target built locally in podman, mingw
+cross-build in podman; `tests/test_ffmpeg_build.py` (R1, R2; skips without a built ffmpeg) run
+against the local build.
+- Done: `packaging/desktop/build_ffmpeg.py`, `tests/test_ffmpeg_build.py` (in `run_all.sh`),
+  `tests/media/` (25 samples of 0.5 s, one per supported format, made by `make_media.sh`:
+  committed because the Windows/macOS jobs have no other ffmpeg).
+- Checked in podman (Fedora 43, GCC 15, MinGW GCC 15): linux build (11.5 MB) 109/109, all
+  pipelines of the app; win-x64 build (11.8 MB, imports bcrypt, KERNEL32, msvcrt, SHELL32
+  only) 44/44, static checks (it doesn't run here; wine hung in a headless container).
+- Build fixes found on the way: LAME 3.101 needs `-Wno-error=incompatible-pointer-types` with
+  GCC 14+; autoconf must use the plain `pkg-config` (Fedora's MinGW wrapper hides our prefix);
+  the s16le muxer is `pcm_s16le` in configure (the test caught it: no PCM on the pipe).
+- Dropped by configure, unused by the app's formats: the external filters (rubberband…), `ahx`
+  and 8 rare ADPCM decoders FFmpeg builds only with `--enable-gpl`.
+- Clean-context review: approved, minor findings; fixed: environment isolation, Opus hardening
+  off on MinGW, zlib from its GitHub release first, CPU/minimum-macOS/delay-import checks, the
+  waveform and playback argument lists tested. For step 2: keep the build log on failure (CI
+  passes `--work`, uploads `build.log`); the macOS targets are untried until CI. For step 3:
+  THIRD_PARTY must name the statically linked toolchain runtime (libgcc, mingw-w64 CRT).
+  Not done: byte-identical binaries (the work path is in the configure line; R4 asks for the
+  same configuration, not the same bytes).
+### Step 2 · CI and installers — status: in progress
+`desktop.yml` and `tests.yml` build and use our ffmpeg; `fetch_ffmpeg.py` loses the BtbN/Riedl
+pins; `ffmpeg_sources.py` makes the small archive; versions files and cargo vendoring removed.
+Checked by a work-branch run (installers, native tests on Windows/macOS with our ffmpeg).
+### Step 3 · Docs and review — status: to do
+`packaging/desktop/README.md`, CHANGELOG, THIRD_PARTY texts; clean-context review of the whole
+diff; fixes; CI green.
