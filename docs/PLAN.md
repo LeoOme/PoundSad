@@ -385,7 +385,7 @@ Checked by a work-branch run (installers, native tests on Windows/macOS with our
     it with ffmpeg (full local suite green, 22/22 scripts).
   - Installers: about 44 MB (Windows), 46/51 MB (macOS arm64/x86_64); the ffmpeg in them is
     11 MB instead of 67-132 MB.
-### Step 3 · Docs and review — status: in progress
+### Step 3 · Docs and review — status: done (2026-12-07)
 `packaging/desktop/README.md`, CHANGELOG, THIRD_PARTY texts; clean-context review of the whole
 diff; fixes; CI green.
 - Done (local, 2026-12-06):
@@ -403,5 +403,7 @@ diff; fixes; CI green.
     4xx goes to the next mirror; Debian's `ffmpeg_9.1.orig.tar.xz` and SourceForge's master
     host added, both checked byte-identical).
   - Tests: `test_ffmpeg_build` 60/60, `test_ffmpeg_sources` 26/26 offline.
-- To do: CI on `own-ffmpeg` (the script changed: every ffmpeg is rebuilt), then merge to main;
-  each on the user's explicit "push".
+- Committed ec8ee4a, pushed to `own-ffmpeg` (2026-12-06): CI all green, every ffmpeg rebuilt
+  (checks 66/66 win-x64, 131/131 per macOS), installers' smoke tests use "9.1-poundsad",
+  `ffmpeg-9.1-sources.tar` 27.5 MB with the three BUILDINFO.
+- Merged into main (fast-forward) and pushed on 2026-12-07, with the user's OK. Step 3 done.
