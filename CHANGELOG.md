@@ -5,6 +5,8 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.4.0] — 2026-12-10
+
 ### Added
 
 - **Windows and macOS (experimental).** An installer for Windows 10/11 x64 (Inno Setup, per-user,
@@ -32,7 +34,8 @@ and versions follow [Semantic Versioning](https://semver.org/).
 - CI: the test suite on Ubuntu, plus the real system backends on Windows and macOS Intel
   (`.github/workflows/tests.yml`) and, weekly, on macOS Apple silicon
   (`.github/workflows/macos-arm64.yml`), with the bundled ffmpeg running every audio pipeline of
-  the app; installers built and tested on every `v*` tag (`.github/workflows/desktop.yml`);
+  the app; installers built and tested on every `v*` tag (`.github/workflows/desktop.yml`), which also
+  writes the release's `SHA256SUMS` over every file, Linux packages included;
   Dependabot for the workflows' actions.
 
 ## [0.3.0] — 2026-11-30
@@ -105,7 +108,8 @@ First version published on GitHub:
 - tray and start at login;
 - English and Italian.
 
-[Unreleased]: https://github.com/LeoOme/PoundSad/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/LeoOme/PoundSad/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/LeoOme/PoundSad/releases/tag/v0.4.0
 [0.3.0]: https://github.com/LeoOme/PoundSad/releases/tag/v0.3.0
 [0.2.1]: https://github.com/LeoOme/PoundSad/releases/tag/v0.2.1
 [0.2.0]: https://github.com/LeoOme/PoundSad/releases/tag/v0.2.0

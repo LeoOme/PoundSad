@@ -94,7 +94,7 @@ What is different from Linux:
 - **Global shortcuts** use the system API (`RegisterHotKey` on Windows, Carbon hot keys on macOS). No KDE is needed. A key that another app already holds is reported in the shortcut's status.
 - **Start at login** is a `Run` registry entry (Windows) or a LaunchAgent (macOS). `soundpad://` links work after installation (on Windows the installer registers them).
 - **Editor.** Pitch and speed use ffmpeg's `asetrate`+`atempo` instead of rubberband (the bundled ffmpeg builds don't include it): it works, with a little less quality.
-- The installers are not signed yet. Windows SmartScreen asks for confirmation (*More info → Run anyway*). On macOS, right-click the app and choose *Open* the first time.
+- The installers are not signed yet. Windows SmartScreen asks for confirmation (*More info → Run anyway*). On macOS, the first time: on macOS 15 and later, open the app, then go to *System Settings → Privacy & Security* and click *Open Anyway*; on macOS 14, right-click the app and choose *Open*.
 
 The rest of this section installs from source.
 
@@ -433,7 +433,7 @@ Cosa cambia rispetto a Linux:
 - Le **scorciatoie globali** usano le funzioni del sistema (`RegisterHotKey` su Windows, gli hot key Carbon su macOS). KDE non serve. Se un tasto è già preso da un'altra app, lo stato della scorciatoia lo segnala.
 - L'**avvio all'accesso** è una voce `Run` nel registro (Windows) o un LaunchAgent (macOS). I link `soundpad://` funzionano dopo l'installazione (su Windows li registra l'installer).
 - **Editor.** Tono e velocità usano `asetrate`+`atempo` di ffmpeg invece di rubberband (le build di ffmpeg incluse non lo hanno): funzionano, con una qualità un po' più bassa.
-- Gli installer non sono ancora firmati. Windows SmartScreen chiede conferma (*Ulteriori informazioni → Esegui comunque*). Su macOS, la prima volta fai clic destro sull'app e scegli *Apri*.
+- Gli installer non sono ancora firmati. Windows SmartScreen chiede conferma (*Ulteriori informazioni → Esegui comunque*). Su macOS, la prima volta: da macOS 15 in poi, apri l'app, poi vai in *Impostazioni di Sistema → Privacy e sicurezza* e fai clic su *Apri comunque*; su macOS 14, fai clic destro sull'app e scegli *Apri*.
 
 Il resto di questa sezione installa dai sorgenti.
 

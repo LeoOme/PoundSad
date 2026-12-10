@@ -96,7 +96,7 @@ the request had a valid one.
 ```
 
 ```json
-{"v": 1, "ok": true, "op": "hello", "id": 1, "app": "PoundSad", "app_version": "0.3.0",
+{"v": 1, "ok": true, "op": "hello", "id": 1, "app": "PoundSad", "app_version": "0.4.0",
  "protocol": 1, "ops": ["hello", "import"], "modes": ["copy", "move", "link"],
  "extensions": [".3gp", ".aac", "…", ".wmv"], "max_bytes": 4294967296, "max_line": 65536}
 ```

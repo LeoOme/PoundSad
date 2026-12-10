@@ -71,8 +71,8 @@ them over without being asked. A silent install follows `/TASKS` (or the default
 switch later in **Settings → Apps → Default apps**, where PoundSad is listed, and the uninstaller
 removes the handler only if it still points to PoundSad.
 
-**macOS:** open the .dmg and drag **PoundSad** onto **Applications**. The first time, use
-right-click → **Open** (see [Gatekeeper](#signing-smartscreen-and-gatekeeper)). macOS then asks
+**macOS:** open the .dmg and drag **PoundSad** onto **Applications**. The first time, macOS
+blocks it: see [Gatekeeper](#signing-smartscreen-and-gatekeeper). macOS then asks
 for microphone access. PoundSad needs it to pass your real microphone through.
 
 ## Building
@@ -185,7 +185,10 @@ uploads the archive as the artifact `ffmpeg-sources` (kept 30 days, like the ins
 On a tag, a last job attaches every installer, the ffmpeg source archive and their checksums to
 the GitHub Release of the tag. It runs only when every build and the source archive succeeded.
 It creates the release if needed (a tag with a `-` makes a pre-release), or adds the files to an
-existing release, for example one that already has the Linux packages.
+existing release, for example one that already has the Linux packages. Then it writes one
+`SHA256SUMS` for every file of the release (the Linux packages included, the per-file `.sha256`
+left out) and uploads it, replacing any earlier one. Upload the Linux packages before this job
+ends, or re-run it afterwards: a warning says when the release has none yet.
 
 Optional macOS secrets for Developer ID signing and notarization:
 
@@ -315,9 +318,9 @@ Antivirus software sometimes flags PyInstaller apps. UPX is off to make that les
 **macOS without an Apple Developer ID** (the default): the app has an ad-hoc signature
 (`codesign -s -`). Apple silicon requires one. Gatekeeper still blocks it the first time,
 because it is downloaded and not notarized. Users must do one of these:
-- right-click **PoundSad** in Applications → **Open** → **Open**;
 - on macOS 15 and later, after the first refusal: **System Settings → Privacy & Security →
-  Open Anyway**;
+  Open Anyway** (right-click → Open no longer bypasses Gatekeeper there);
+- on macOS 14: right-click **PoundSad** in Applications → **Open** → **Open**;
 - run `xattr -dr com.apple.quarantine /Applications/PoundSad.app` in Terminal.
 
 With an ad-hoc signature, macOS may ask for microphone permission again after each update. The

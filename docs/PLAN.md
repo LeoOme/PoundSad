@@ -260,17 +260,26 @@ source. Decision (user, 2026-12-01): attach the complete source to every release
     - a physical hotkey press;
     - Windows installer: an upgrade over an installed PoundSad (start-at-login checkbox) and
       the unsaved-changes path when it closes the app;
-  - [x] the first `desktop.yml` run of the ffmpeg source archive (real downloads, cargo
-        vendor): green on the work branch and on `main` (329 MB, 271 crates);
+  - [x] the first `desktop.yml` run of the ffmpeg source archive: green (then 329 MB for the
+        GPL builds; with our own ffmpeg 27.5 MB, `ffmpeg-9.1-sources.tar`);
   - [ ] keep each release's source archive as long as its .dmg files are downloadable;
   - [x] the Windows ffmpeg (LGPL-3.0) has the same source obligation and only links upstream
         (BtbN's changing build scripts). Decided 2026-12-01: our own minimal ffmpeg, see
-        "Own minimal LGPL ffmpeg" below (done on branch `own-ffmpeg`: one small source archive
-        for every target);
+        "Own minimal LGPL ffmpeg" below (done, on `main` since 2026-12-07: one small source
+        archive for every target);
   - [ ] Nagare's copy of `import_client.py` to be updated once the port is released: announce it
         on github.com/ilkebabbaro/nagare;
-  - [ ] release: version bump and dated CHANGELOG section, only on the user's explicit
-        "pubblica". A `v*` tag now also builds and attaches the Windows/macOS installers.
+  - [ ] release v0.4.0, only on the user's explicit "pubblica" (the `v*` tag also builds and
+        attaches the Windows/macOS installers and `ffmpeg-9.1-sources.tar`):
+    - [x] prepared locally 2026-12-10, uncommitted: version 0.4.0 (pyproject, `__init__`,
+          IMPORT_PROTOCOL example), CHANGELOG section dated 2026-12-10 (redate on release day);
+    - [x] `tests/run_all.sh` 22/22 scripts (Nagare skipped; green in CI); Linux packages 0.4.0
+          rebuilt and retested: 6/6 container systems green (2026-12-10);
+    - [x] desktop.yml's release job now rewrites SHA256SUMS over every file of the release
+          (user's choice 2026-12-10, instead of updating it by hand);
+    - [ ] on "pubblica": commit, tag v0.4.0, push; right away the GitHub release with the 4
+          Linux packages and bilingual notes; desktop.yml adds the installers, the ffmpeg
+          sources and SHA256SUMS (check it lists all 8 files).
 
 # Own minimal LGPL ffmpeg for Windows and macOS (size L)
 

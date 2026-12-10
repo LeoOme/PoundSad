@@ -224,3 +224,20 @@ jobs:
           overwrite_files: true
           prerelease: ${{ contains(github.ref_name, '-') }}
           generate_release_notes: true
+      # One SHA256SUMS for every file of the release: the Linux packages uploaded by hand (before
+      # this job ends) and the files above; the per-file .sha256 are left out. If files are added
+      # to the release later, re-run this job.
+      - name: SHA256SUMS of the whole release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          mkdir "$RUNNER_TEMP/release" && cd "$RUNNER_TEMP/release"
+          gh release download "$TAG"
+          rm -f SHA256SUMS *.sha256
+          if ! ls | grep -qE '\.(deb|rpm|pkg\.tar\.zst)$'; then
+            echo "::warning::no Linux package in the release yet: re-run this job after uploading them"
+          fi
+          sha256sum -- * | tee "$RUNNER_TEMP/SHA256SUMS"
+          gh release upload "$TAG" "$RUNNER_TEMP/SHA256SUMS" --clobber
