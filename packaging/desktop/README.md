@@ -185,7 +185,8 @@ uploads the archive as the artifact `ffmpeg-sources` (kept 30 days, like the ins
 On a tag, a last job attaches every installer, the ffmpeg source archive and their checksums to
 the GitHub Release of the tag. It runs only when every build and the source archive succeeded.
 It creates the release if needed (a tag with a `-` makes a pre-release), or adds the files to an
-existing release, for example one that already has the Linux packages. Then it writes one
+existing release, for example one that already has the Linux packages; an existing release
+keeps its notes (GitHub's generated notes only go into a release the job creates). Then it writes one
 `SHA256SUMS` for every file of the release (the Linux packages included, the per-file `.sha256`
 left out) and uploads it, replacing any earlier one. Upload the Linux packages before this job
 ends, or re-run it afterwards: a warning says when the release has none yet.

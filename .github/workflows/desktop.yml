@@ -213,6 +213,20 @@ jobs:
           name: ffmpeg-sources
           path: dist
       - run: ls -l dist
+      # A release that exists already (made with the Linux packages and hand-written notes) keeps
+      # its notes: with generate_release_notes on, the action below replaces them.
+      - name: Does the release exist?
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
       # Creates the release of the tag, or adds the files to it when it exists already (e.g.
       # with the Linux packages); a tag with a "-" (v0.3.0-rc1) is marked as a pre-release.
       # Third-party action in the job that can write to the repository: pinned to a commit
@@ -223,7 +237,7 @@ jobs:
           fail_on_unmatched_files: true
           overwrite_files: true
           prerelease: ${{ contains(github.ref_name, '-') }}
-          generate_release_notes: true
+          generate_release_notes: ${{ steps.release.outputs.exists != 'true' }}
       # One SHA256SUMS for every file of the release: the Linux packages uploaded by hand (before
       # this job ends) and the files above; the per-file .sha256 are left out. If files are added
       # to the release later, re-run this job.

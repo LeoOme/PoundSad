@@ -269,17 +269,14 @@ source. Decision (user, 2026-12-01): attach the complete source to every release
         archive for every target);
   - [ ] Nagare's copy of `import_client.py` to be updated once the port is released: announce it
         on github.com/ilkebabbaro/nagare;
-  - [ ] release v0.4.0, only on the user's explicit "pubblica" (the `v*` tag also builds and
-        attaches the Windows/macOS installers and `ffmpeg-9.1-sources.tar`):
-    - [x] prepared locally 2026-12-10, uncommitted: version 0.4.0 (pyproject, `__init__`,
-          IMPORT_PROTOCOL example), CHANGELOG section dated 2026-12-10 (redate on release day);
-    - [x] `tests/run_all.sh` 22/22 scripts (Nagare skipped; green in CI); Linux packages 0.4.0
-          rebuilt and retested: 6/6 container systems green (2026-12-10);
-    - [x] desktop.yml's release job now rewrites SHA256SUMS over every file of the release
-          (user's choice 2026-12-10, instead of updating it by hand);
-    - [ ] on "pubblica": commit, tag v0.4.0, push; right away the GitHub release with the 4
-          Linux packages and bilingual notes; desktop.yml adds the installers, the ffmpeg
-          sources and SHA256SUMS (check it lists all 8 files).
+  - [x] release v0.4.0 published 2026-12-10 (user's "pubblica", Windows/macOS as experimental):
+        8 files + per-file .sha256 + SHA256SUMS (verified); macOS runners needed 2 re-runs
+        (no capacity). The release job had replaced the hand-written notes with generated ones:
+        restored, and desktop.yml now generates notes only for a release it creates (uncommitted).
+    - prepared: version 0.4.0, CHANGELOG dated 2026-12-10, run_all 22/22, Linux packages 6/6
+      containers, desktop.yml's SHA256SUMS over every file of the release (user's choice).
+  - [x] Nagare told on PoundSad#2 (issuecomment-7597448995): nothing changes on Linux; bumping
+        POUNDSAD_REF to v0.4.0 means updating their client copy too.
 
 # Own minimal LGPL ffmpeg for Windows and macOS (size L)
 
