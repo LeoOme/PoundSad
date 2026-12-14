@@ -31,12 +31,27 @@ check("pause button enabled while a sound plays", pb.isEnabled())
 QTest.mouseClick(pb, Qt.LeftButton); pump(0.05)
 check("click pauses, button reads Riprendi", eng.is_paused() and pb.text() == "Riprendi"
       and pb.isEnabled() and ("toggle_pause", None) in eng.calls)
+from soundboard.ui.sound_views import PausedRole  # noqa: E402
+row0 = w.model.index(w.model.row_of(ids[0]))
+check("paused sound: tile shows the pause mark (PausedRole)", row0.data(PausedRole) is True)
+check("other tiles not paused", w.model.index(w.model.row_of(ids[1])).data(PausedRole) is False)
+check("all paused: the equalizer animation stops", not w.grid._anim.isActive()
+      and not w.list._anim.isActive())
 QTest.mouseClick(pb, Qt.LeftButton); pump(0.05)
-check("click again resumes, button reads Pausa", not eng.is_paused() and pb.text() == "Pausa")
+check("click again resumes, button reads Pausa", not eng.is_paused() and pb.text() == "Pausa"
+      and row0.data(PausedRole) is False)
+check("resumed: the animation runs again", w._current_view()._anim.isActive()
+      if hasattr(w, "_current_view") else (w.grid._anim.isActive() or w.list._anim.isActive()))
 QTest.mouseClick(pb, Qt.LeftButton); pump(0.05)
 eng.stop_all(); pump(0.05)
-check("stop all while paused: Pausa, disabled", not eng.is_paused() and pb.text() == "Pausa"
-      and not pb.isEnabled())
+name0 = lib.get(ids[0]).name
+check("nothing playing: button offers the last sound (Riproduci)", not eng.is_paused()
+      and pb.text() == "Riproduci" and pb.isEnabled() and name0 in pb.toolTip(), pb.toolTip())
+eng.calls.clear()
+QTest.mouseClick(pb, Qt.LeftButton); pump(0.05)
+check("click replays the last sound", ("trigger", ids[0]) in eng.calls and eng.is_playing(ids[0])
+      and pb.text() == "Pausa", str(eng.calls))
+eng.stop_all(); pump(0.05)
 eng.calls.clear()
 row = w.settings_page.hk_pause
 check("settings: Pausa/Riprendi row", row.caption.text().startswith("Pausa/Riprendi"), row.caption.text())

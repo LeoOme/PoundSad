@@ -161,7 +161,7 @@ There is no pip package yet: `pyproject.toml` only holds metadata.
 - **Click** a sound to select it. The detail panel on the right shows its name, icon, volume, play mode, loop, shortcuts and **Edit audio…**.
 - **Double-click** a sound (or press Enter) to play it. In list view, each row also has a play button.
 - **Stop all:** the button in the toolbar, or Esc.
-- **Pause/Resume:** the button in the toolbar (or the tray menu) pauses the sounds that are playing where they are, and resumes them from there. A sound started while others are paused plays normally.
+- **Pause/Resume:** the button in the toolbar (or the tray menu) pauses the sounds that are playing where they are, and resumes them from there. A sound started while others are paused plays normally, and paused sounds show a pause mark. When nothing is playing, the same button (and its shortcut) plays the last sound again.
 - **Icon:** click the icon in the detail panel, or drop an image onto a sound. Without an image, a letter tile is drawn.
 - **Reorder:** drag sounds within the board. **Search** (Ctrl+F) filters as you type.
 - Right-click a sound for more actions (edit, change icon, delete, …).
@@ -501,7 +501,7 @@ Non c'è ancora un pacchetto pip: `pyproject.toml` contiene solo i metadati.
 - **Clic** su un suono per selezionarlo. Il pannello dei dettagli a destra mostra nome, icona, volume, modalità di riproduzione, ripetizione, scorciatoie e **Modifica audio…**.
 - **Doppio clic** su un suono (o Invio) per riprodurlo. Nella vista a elenco ogni riga ha anche un pulsante di riproduzione.
 - **Ferma tutto:** il pulsante nella barra in alto, oppure Esc.
-- **Pausa/Riprendi:** il pulsante nella barra in alto (o il menu del tray) mette in pausa i suoni in riproduzione nel punto in cui sono, e li riprende da lì. Un suono avviato mentre gli altri sono in pausa suona normalmente.
+- **Pausa/Riprendi:** il pulsante nella barra in alto (o il menu del tray) mette in pausa i suoni in riproduzione nel punto in cui sono, e li riprende da lì. Un suono avviato mentre gli altri sono in pausa suona normalmente, e i suoni in pausa mostrano il simbolo di pausa. Quando non suona niente, lo stesso pulsante (e la sua scorciatoia) fa ripartire l'ultimo suono.
 - **Icona:** clicca l'icona nel pannello dei dettagli, oppure trascina un'immagine su un suono. Senza immagine viene disegnato un riquadro con l'iniziale.
 - **Riordinare:** trascina i suoni nella griglia. La **ricerca** (Ctrl+F) filtra mentre scrivi.
 - Clic destro su un suono per altre azioni (modifica, cambia icona, elimina, …).

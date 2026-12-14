@@ -173,7 +173,9 @@ Environment variables for tests:
   `toggle_pause()` is what the button, the tray and the shortcut call, `paused_changed` tells the
   UI. A paused sink has no watchdog deadline; it gets a new one from the data left at resume.
   Voices started while paused play normally; a sound still decoding when pausing starts at
-  resume. The editor preview is not paused.
+  resume. The editor preview is not paused. With nothing playing or paused, `toggle_pause()`
+  replays the last sound triggered in this session. `paused_ids()` (sounds whose every voice is
+  paused) and `pause_state_changed` let the board draw a pause mark on paused tiles.
 - Volume: `sound.volume × output volume`, mapped through Qt's cubic volume curve, the same
   perceptual curve PipeWire and the Plasma volume applet use.
 - The *mic copy* of a voice is played only into the internal sink (`soundboard_inject`), and only

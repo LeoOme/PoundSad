@@ -186,6 +186,12 @@ check("tray: Pausa pauses, then reads Riprendi", eng.is_paused()
 tray.act_pause.trigger(); tray.sync()
 check("tray: Riprendi resumes", not eng.is_paused() and tray.act_pause.text() == "Pausa")
 eng.stop_all(); eng.calls.clear(); tray.sync()
+check("tray: nothing playing offers the last sound", tray.act_pause.isEnabled()
+      and tray.act_pause.text() == f"Riproduci «{lib.sounds[0].name}»", tray.act_pause.text())
+tray.act_pause.trigger()
+check("tray: it replays it", eng.calls == [("toggle_pause", None), ("trigger", lib.sounds[0].id)],
+      str(eng.calls))
+eng.stop_all(); eng.calls.clear(); tray.sync()
 check("tray: checkables reflect settings",
       tray.act_monitor.isChecked() and not tray.act_mic.isChecked() and tray.act_hotkeys.isChecked())
 check("tray: mic disabled without a mic source", not tray.act_mic.isEnabled())

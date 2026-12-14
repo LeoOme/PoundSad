@@ -93,7 +93,10 @@ try:
         eng.pause_all(); pump(0.1)
         check("pause with nothing playing is a no-op", not eng.is_paused() and not paused_sig)
         eng.toggle_pause(); pump(0.1)
-        check("toggle with nothing playing stays unpaused", not eng.is_paused() and not paused_sig)
+        check("toggle with nothing ever played: nothing happens", not eng.is_paused()
+              and not paused_sig and not eng.playing_ids() and eng.last_sound_id() is None)
+        states = []
+        eng.pause_state_changed.connect(lambda: states.append(1))
 
         # ------------------------------------------------------------ pause keeps the position
         eng.trigger(s_long)
@@ -104,6 +107,8 @@ try:
         check("paused: is_paused + paused_changed(True)", eng.is_paused() and paused_sig == [True],
               str(paused_sig))
         check("paused: the sound still counts as playing", eng.is_playing(s_long))
+        check("paused: paused_ids + pause_state_changed", eng.paused_ids() == {s_long} and states,
+              str(eng.paused_ids()))
         check("paused: stream corked on the server", wait_for(lambda: corked_on_sink() == [True], 2),
               str(corked_on_sink()))
         # 2 s sound: watchdog deadline = 2*1.25 + 3 + drain ~ 5.8 s after its start
@@ -126,6 +131,7 @@ try:
         check("sound triggered while paused plays (paused one stays corked)",
               wait_for(lambda: sorted(corked_on_sink()) == [False, True], 2), str(corked_on_sink()))
         check("still paused while the new sound plays", eng.is_paused())
+        check("paused_ids: only the paused sound", eng.paused_ids() == {s_long}, str(eng.paused_ids()))
         dt = time_to_end(eng, s_short, 3)
         check("new sound ends normally", dt is not None, f"{dt}")
         check("paused sound unaffected (once the short one has drained)",
@@ -175,6 +181,8 @@ try:
         s_new = add("new.wav", 0.6, 550)
         eng.trigger(s_new)                              # not decoded yet: pending
         decoding = eng.duration_ms(s_new) is None
+        check("decoding counts as something to pause (not a replay)", eng.can_pause()
+              and not eng.playing_ids())
         eng.pause_all()
         check("pause while decoding: is_paused", eng.is_paused() and decoding)
         check("decoded while paused", wait_for(lambda: eng.duration_ms(s_new) is not None, 10))
@@ -206,6 +214,24 @@ try:
         eng.resume_all(); pump(1.0)
         check("…resume does not report it again", len(errors) == n_err + 1, str(errors[n_err:]))
         del errors[n_err:]
+
+        # ------------------------------------------------------------ toggle replays the last sound
+        eng.stop_all(); pump(0.3)
+        eng.trigger(s_short)
+        check("short sound ends", time_to_end(eng, s_short, 3) is not None)
+        check("last sound remembered", eng.last_sound_id() == s_short, str(eng.last_sound_id()))
+        n = len(states)
+        eng.toggle_pause()
+        check("toggle with nothing playing replays the last sound", eng.is_playing(s_short)
+              and not eng.is_paused(), str(eng.playing_ids()))
+        eng.toggle_pause()
+        check("…and toggling again pauses it", eng.is_paused() and eng.paused_ids() == {s_short})
+        eng.stop_all(); pump(0.2)
+        lib.remove_sound(s_short); pump(0.1)
+        check("removed sound is no longer the last one", eng.last_sound_id() is None
+              and len(states) > n)
+        eng.toggle_pause(); pump(0.1)
+        check("…and toggle does nothing", not eng.playing_ids() and not eng.is_paused())
 
         # ------------------------------------------------------------ cleanup
         eng.stop_all()

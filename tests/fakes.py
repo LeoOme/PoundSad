@@ -12,6 +12,7 @@ from _util import make_tone
 class FakeEngine(QObject):
     playing_changed = Signal(str, bool)
     paused_changed = Signal(bool)
+    pause_state_changed = Signal()
     error = Signal(str, str)
 
     def __init__(self, library, parent=None):
@@ -21,9 +22,13 @@ class FakeEngine(QObject):
         self._playing: set[str] = set()
         self.durations: dict[str, int] = {}
         self._paused = False
+        self._last = None
 
     def trigger(self, sid):
         self.calls.append(("trigger", sid))
+        if self._last != sid:
+            self._last = sid
+            self.pause_state_changed.emit()
         self._playing.add(sid)
         self.playing_changed.emit(sid, True)
         QTimer.singleShot(1500, lambda: self.stop(sid, record=False))
@@ -43,15 +48,28 @@ class FakeEngine(QObject):
 
     def toggle_pause(self):
         self.calls.append(("toggle_pause", None))
+        if not self._paused and not self._playing and self.last_sound_id():
+            self.trigger(self._last)
+            return
         self._set_paused(not self._paused and bool(self._playing))
+
+    def paused_ids(self):
+        return set(self._playing) if self._paused else set()
+
+    def last_sound_id(self):
+        return self._last if self._last and self.library.get(self._last) else None
 
     def is_paused(self):
         return self._paused
+
+    def can_pause(self):
+        return bool(self._playing)
 
     def _set_paused(self, paused):
         if paused != self._paused:
             self._paused = paused
             self.paused_changed.emit(paused)
+            self.pause_state_changed.emit()
 
     def is_playing(self, sid):
         return sid in self._playing

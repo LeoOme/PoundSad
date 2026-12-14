@@ -44,6 +44,7 @@ IdRole = Qt.UserRole + 1
 SoundRole = Qt.UserRole + 2
 PlayingRole = Qt.UserRole + 3
 DurationRole = Qt.UserRole + 4
+PausedRole = Qt.UserRole + 5      # playing, but every voice of it is paused (pause_all)
 
 
 def fold_text(text: str) -> str:
@@ -84,6 +85,10 @@ class SoundModel(QAbstractListModel):
             self._playing = set(engine.playing_ids())
         except Exception:
             self._playing = set()
+        try:
+            self._paused = set(engine.paused_ids())
+        except Exception:
+            self._paused = set()
         self._durations: dict[str, int] = {}
         self._dur_keys = {s.id: _duration_key(s) for s in self._sounds}
         self._dur_timer = QTimer(self)
@@ -109,6 +114,8 @@ class SoundModel(QAbstractListModel):
             return s
         if role == PlayingRole:
             return s.id in self._playing
+        if role == PausedRole:
+            return s.id in self._paused and s.id in self._playing
         if role == DurationRole:
             return self._durations.get(s.id)
         if role == Qt.ToolTipRole:
@@ -160,6 +167,22 @@ class SoundModel(QAbstractListModel):
 
     def any_playing(self) -> bool:
         return bool(self._playing)
+
+    def animating_ids(self) -> set[str]:
+        """Playing sounds that are not paused (their equalizer moves)."""
+        return self._playing - self._paused
+
+    def any_animating(self) -> bool:
+        return bool(self.animating_ids())
+
+    def set_paused_ids(self, ids) -> None:
+        ids = set(ids)
+        changed, self._paused = self._paused ^ ids, ids
+        for sid in changed:
+            row = self._rows.get(sid, -1)
+            if row >= 0:
+                idx = self.index(row)
+                self.dataChanged.emit(idx, idx, [PausedRole])
 
     def set_playing(self, sound_id: str, playing: bool) -> None:
         if playing:
@@ -266,6 +289,13 @@ def _eq_bars(p: QPainter, rect: QRectF, phase: float, color: QColor, bars: int =
         h = max(bw, rect.height() * k)
         x = rect.left() + i * (bw + gap)
         p.drawRoundedRect(QRectF(x, rect.bottom() - h, bw, h), bw / 2, bw / 2)
+
+
+def _pause_mark(p: QPainter, rect: QRectF, color: QColor) -> None:
+    """Static pause symbol in place of the equalizer of a paused sound."""
+    side = min(rect.width(), rect.height()) * 2     # the symbol's bars are half its grid
+    draw_symbol(p, "pause", QRectF(rect.center().x() - side / 2, rect.center().y() - side / 2,
+                                   side, side), color)
 
 
 def _rounded(rect: QRectF, r: float) -> QPainterPath:
@@ -382,7 +412,10 @@ class GridDelegate(QStyledItemDelegate):
             p.setPen(Qt.NoPen)
             p.setBrush(QColor(8, 10, 12, 190))
             p.drawRoundedRect(pill, 7, 7)
-            _eq_bars(p, pill.adjusted(8, 5, -8, -5), self._view.anim_phase(), accent)
+            if index.data(PausedRole):
+                _pause_mark(p, pill.adjusted(8, 5, -8, -5), accent)
+            else:
+                _eq_bars(p, pill.adjusted(8, 5, -8, -5), self._view.anim_phase(), accent)
 
         if selected or drop_target:
             pen = QPen(accent, 2, Qt.DashLine if drop_target else Qt.SolidLine)
@@ -545,7 +578,10 @@ class ListDelegate(QStyledItemDelegate):
         if playing:
             tw = fm.horizontalAdvance(text)
             eq = QRectF(x + tw + 9, row.center().y() - 6, 12, 12)
-            _eq_bars(p, eq, self._view.anim_phase(), accent)
+            if index.data(PausedRole):
+                _pause_mark(p, eq, accent)
+            else:
+                _eq_bars(p, eq, self._view.anim_phase(), accent)
         p.restore()
 
     def paint_drag_pixmap(self, index, dpr: float) -> QPixmap:
@@ -717,14 +753,14 @@ class SoundView(QListView):
     def showEvent(self, e):
         super().showEvent(e)
         self._update_cell()
-        self.set_animating(self._source.any_playing())
+        self.set_animating(self._source.any_animating())
 
     def hideEvent(self, e):
         super().hideEvent(e)
         self._anim.stop()
 
     def _tick(self) -> None:
-        ids = self._source.playing_ids()
+        ids = self._source.animating_ids()
         if not ids:
             self._anim.stop()
             return

@@ -544,6 +544,8 @@ class MainWindow(QMainWindow):
         engine.playing_changed.connect(self._on_playing_changed)
         engine.playing_changed.connect(self._sync_pause_btn)
         engine.paused_changed.connect(self._sync_pause_btn)
+        engine.pause_state_changed.connect(self._on_pause_state)
+        library.sounds_changed.connect(self._sync_pause_btn)      # the last sound's name
         self._sync_pause_btn()
         engine.error.connect(self._on_engine_error)
         router.error.connect(lambda msg: self.show_message(msg, "error"))
@@ -712,7 +714,7 @@ class MainWindow(QMainWindow):
                 # detail panel still shows it (Enter/Space/Del would do nothing)
                 view.select_sound(self._selected_id)
             self.views.setCurrentWidget(view)
-            view.set_animating(self.model.any_playing())
+            view.set_animating(self.model.any_animating())
         if self._selected_id and self.library.get(self._selected_id) is None:
             self._selected_id = None
             self.detail.set_sound(None)
@@ -741,24 +743,41 @@ class MainWindow(QMainWindow):
     def stop_all(self) -> None:
         self.engine.stop_all()
 
+    def _on_pause_state(self) -> None:
+        self.model.set_paused_ids(self.engine.paused_ids())
+        self._sync_animation()
+        self._sync_pause_btn()
+
     def _sync_pause_btn(self, *_) -> None:
-        """"Pause" while sounds play, "Resume" while paused, disabled when there is nothing."""
-        paused = self.engine.is_paused()
-        if paused:
-            self.pause_btn.setText(tr("Resume"))
-            self.pause_btn.setIcon(symbol_icon("play", theme.TEXT))
-            self.pause_btn.setToolTip(tr("Resume the paused sounds from where they were"))
+        """What toggle_pause will do: "Resume" while paused, "Pause" while sounds play, else
+        "Play" (the last sound played); disabled when there is nothing to do."""
+        btn, eng = self.pause_btn, self.engine
+        last = eng.last_sound_id()
+        sound = self.library.get(last) if last else None
+        if eng.is_paused():
+            btn.setText(tr("Resume"))
+            btn.setIcon(symbol_icon("play", theme.TEXT))
+            btn.setToolTip(tr("Resume the paused sounds from where they were"))
+            btn.setEnabled(True)
+        elif eng.can_pause() or sound is None:
+            btn.setText(tr("Pause"))
+            btn.setIcon(symbol_icon("pause", theme.TEXT))
+            btn.setToolTip(tr("Pause the sounds that are playing, where they are"))
+            btn.setEnabled(eng.can_pause())
         else:
-            self.pause_btn.setText(tr("Pause"))
-            self.pause_btn.setIcon(symbol_icon("pause", theme.TEXT))
-            self.pause_btn.setToolTip(tr("Pause the sounds that are playing, where they are"))
-        self.pause_btn.setEnabled(paused or bool(self.engine.playing_ids()))
+            btn.setText(tr("Play"))
+            btn.setIcon(symbol_icon("play", theme.TEXT))
+            btn.setToolTip(tr("Play the last sound again: «{name}»", name=sound.name))
+            btn.setEnabled(True)
 
     def _on_playing_changed(self, sound_id: str, playing: bool) -> None:
         self.model.set_playing(sound_id, playing)
-        any_playing = self.model.any_playing()
-        self.grid.set_animating(any_playing)
-        self.list.set_animating(any_playing)
+        self._sync_animation()
+
+    def _sync_animation(self) -> None:
+        on = self.model.any_animating()      # paused sounds show a still mark
+        self.grid.set_animating(on)
+        self.list.set_animating(on)
 
     def _on_engine_error(self, sound_id: str, message: str) -> None:
         s = self.library.get(sound_id) if sound_id else None

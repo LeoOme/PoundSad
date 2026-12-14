@@ -26,7 +26,9 @@ Design
   and ``resume()``-d later; a paused sink has no watchdog deadline, it gets a new one from the
   data left at resume. Voices started while paused play normally; a sound still being decoded
   when pausing starts at resume. Paused voices still count in ``playing_ids`` and play policies
-  (restart / stop / stop others) and ``stop_all`` treat them as playing.
+  (restart / stop / stop others) and ``stop_all`` treat them as playing; ``paused_ids`` lists
+  the sounds whose every voice is paused. With nothing playing or paused, ``toggle_pause``
+  replays the last sound triggered in this session (``last_sound_id``).
 * End of a voice: the sink goes ``IdleState`` *and* its device is at end (an Idle with data left
   is an underrun and is ignored). The sink is stopped/deleted ``DRAIN_MS`` later, because
   stopping right at Idle truncates the last few ms still queued in the server. A watchdog
@@ -1421,6 +1423,7 @@ class _WorkerLink(QObject):
 class AudioEngine(QObject):
     playing_changed = Signal(str, bool)   # sound_id, any voice of it playing
     paused_changed = Signal(bool)         # is_paused() changed
+    pause_state_changed = Signal()        # paused_ids(), last_sound_id() or can_pause() changed
     error = Signal(str, str)              # sound_id, translated message
     # Editor preview (monitor device only, never the mic)
     preview_position = Signal(int)        # trim start + ms into the edited result, ~30 Hz while playing
@@ -1470,6 +1473,10 @@ class AudioEngine(QObject):
         self._paused: set[int] = set()
         self._paused_pending: dict[str, int] = {}
         self._reported_paused = False
+        self._reported_paused_ids: set[str] = set()
+        self._last_sid: str | None = None   # last sound triggered (toggle_pause replays it)
+        self._reported_last: str | None = None
+        self._reported_can_pause = False
         self._known_keys: dict[str, tuple] = {s.id: self._key_of(s) for s in library.sounds}
         self._known_loop: dict[str, bool] = {s.id: s.loop for s in library.sounds}
         s = library.settings
@@ -1552,6 +1559,8 @@ class AudioEngine(QObject):
         if self._shut_down:
             return
         try:
+            if self._library.get(sound_id) is not None:
+                self._last_sid = sound_id
             self._trigger(sound_id)
         except Exception as exc:
             traceback.print_exc()
@@ -1625,13 +1634,36 @@ class AudioEngine(QObject):
             self._emit_changes()
 
     def toggle_pause(self) -> None:
+        """Resume if paused, else pause what plays; with nothing playing, replay the last sound
+        (the toolbar button, the tray entry and the global shortcut all call this)."""
         if self.is_paused():
             self.resume_all()
-        else:
+        elif self.can_pause():
             self.pause_all()
+        else:
+            last = self.last_sound_id()
+            if last is not None:
+                self.trigger(last)
 
     def is_paused(self) -> bool:
         return bool(self._paused or self._paused_pending)
+
+    def can_pause(self) -> bool:
+        """Something plays or is about to (decoding): toggle_pause would pause, not replay."""
+        return bool(self._voices or self._pending)
+
+    def paused_ids(self) -> set[str]:
+        """Sounds whose every voice is paused (a sound with a voice started after the pause
+        counts as playing)."""
+        paused, playing = set(), set()
+        for vid, sid in self._voices.items():
+            (paused if vid in self._paused else playing).add(sid)
+        return paused - playing
+
+    def last_sound_id(self) -> str | None:
+        """The last sound triggered in this session, if it still exists."""
+        sid = self._last_sid
+        return sid if sid is not None and self._library.get(sid) is not None else None
 
     def is_playing(self, sound_id: str) -> bool:
         return sound_id in self._voices.values()
@@ -2125,6 +2157,12 @@ class AudioEngine(QObject):
         if paused != self._reported_paused:
             self._reported_paused = paused
             self.paused_changed.emit(paused)
+        paused_ids, last, can_pause = self.paused_ids(), self.last_sound_id(), self.can_pause()
+        if (paused_ids, last, can_pause) != (self._reported_paused_ids, self._reported_last,
+                                             self._reported_can_pause):
+            self._reported_paused_ids, self._reported_last = paused_ids, last
+            self._reported_can_pause = can_pause
+            self.pause_state_changed.emit()
 
     def _on_sink_ended(self, vid: int, kind: str) -> None:
         if kind == KIND_PREVIEW:

@@ -308,9 +308,18 @@ class TrayController(QObject):
     def sync(self) -> None:
         s = self.library.settings
         self.act_toggle.setText(tr("Hide") if self.window_shown() else tr("Show {app}", app=APP_NAME))
-        paused = self.engine.is_paused()
-        self.act_pause.setText(tr("Resume") if paused else tr("Pause"))
-        self.act_pause.setEnabled(paused or bool(self.engine.playing_ids()))
+        eng = self.engine
+        last = eng.last_sound_id()
+        sound = self.library.get(last) if last else None
+        if eng.is_paused():
+            self.act_pause.setText(tr("Resume"))
+            self.act_pause.setEnabled(True)
+        elif eng.can_pause() or sound is None:
+            self.act_pause.setText(tr("Pause"))
+            self.act_pause.setEnabled(eng.can_pause())
+        else:
+            self.act_pause.setText(tr("Play «{name}»", name=sound.name))
+            self.act_pause.setEnabled(True)
         for act, value in ((self.act_monitor, s.monitor_enabled), (self.act_mic, s.mic_enabled),
                            (self.act_hotkeys, s.hotkeys_enabled)):
             if act.isChecked() != bool(value):
