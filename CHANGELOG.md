@@ -5,6 +5,13 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- **Pause/Resume.** A toolbar button, a tray menu entry and a global shortcut (Settings →
+  Shortcuts; one key toggles) pause the sounds that are playing exactly where they are, and resume
+  them from there. *Stop all* still stops them for good. A sound started while others are paused
+  plays normally; the editor preview is not paused.
+
 ## [0.4.0] — 2026-12-10
 
 ### Added

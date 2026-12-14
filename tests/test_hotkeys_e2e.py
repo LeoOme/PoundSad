@@ -125,6 +125,24 @@ try:
         invoke("stop_all")
         check("stop-all hotkey stops everything", wait_for(lambda: not eng.playing_ids(), 2))
 
+        # --- pause/resume from the settings page (one toggle key)
+        win.show_page(1); pump(0.2)
+        edit_pause = win.settings_page.hk_pause.edit
+        edit_pause.start_capture(); pump(0.1)
+        press(edit_pause, Qt.Key_F10)
+        check("Pausa/Riprendi = Ctrl+Alt+Shift+F10", lib.settings.hotkey_pause == "Ctrl+Alt+Shift+F10")
+        win.show_page(0); pump(0.2)
+        check("pause action registered in KDE", wait_for(lambda: "pause" in comp_actions(), 3),
+              str(comp_actions()))
+        eng.trigger(a)
+        wait_for(lambda: eng.is_playing(a), 2)
+        invoke("pause")
+        check("pause hotkey pauses", wait_for(eng.is_paused, 2) and eng.is_playing(a))
+        check("toolbar button reads Riprendi", win.pause_btn.text() == "Riprendi")
+        invoke("pause")
+        check("pause hotkey again resumes", wait_for(lambda: not eng.is_paused(), 2))
+        eng.stop_all(); pump(0.3)
+
         # --- conflicts are refused, nothing stolen
         win.edit_hotkey(b); pump(0.2)
         press(edit_play, Qt.Key_F7)  # already A's play key

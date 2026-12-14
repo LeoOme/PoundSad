@@ -1386,6 +1386,13 @@ class SettingsPage(QFrame):
         self.hk_stop_all.edit.set_checker(
             lambda key: self._hk.check(key, ("settings", "hotkey_stop_all")))
         keys.body.addWidget(self.hk_stop_all)
+        self.hk_pause = HotkeyRow(tr("Pause/Resume"), self._hk, caption_width=150, spacing=12,
+                                  max_edit_width=260)
+        self.hk_pause.caption.setToolTip(
+            tr("Global shortcut that pauses the sounds where they are, and resumes them"))
+        self.hk_pause.edit.set_checker(
+            lambda key: self._hk.check(key, ("settings", "hotkey_pause")))
+        keys.body.addWidget(self.hk_pause)
         h4 = QLabel(tr("They also work when the soundboard is not in the foreground (for example "
                        "in a game). You can also find them in System Settings → Shortcuts.")
                     if self._hk.is_kde() else
@@ -1460,18 +1467,21 @@ class SettingsPage(QFrame):
         c.changed.connect(self.sync)
         c.devicesChanged.connect(self._fill_combos)
         self.hk_switch.toggled.connect(self._hk.set_enabled)
-        self.hk_stop_all.edit.hotkeyChanged.connect(self._save_stop_all)
+        self.hk_stop_all.edit.hotkeyChanged.connect(
+            lambda v: self._save_app_hotkey(self.hk_stop_all, "hotkey_stop_all", v))
+        self.hk_pause.edit.hotkeyChanged.connect(
+            lambda v: self._save_app_hotkey(self.hk_pause, "hotkey_pause", v))
         self._hk.changed.connect(self._sync_hotkeys)
         self._fill_combos()
         self.sync()
         self._sync_hotkeys(reset=True)
 
-    def _save_stop_all(self, value) -> None:
+    def _save_app_hotkey(self, row, field: str, value) -> None:
         try:
-            self._c.library.update_settings(hotkey_stop_all=value)
+            self._c.library.update_settings(**{field: value})
         except ValueError as exc:
-            self.hk_stop_all.set_hotkey(self._c.settings.hotkey_stop_all)
-            self.hk_stop_all.show_message(str(exc), "error")
+            row.set_hotkey(getattr(self._c.settings, field))
+            row.show_message(str(exc), "error")
 
     def _sync_hotkeys(self, reset: bool = False) -> None:
         s = self._c.settings
@@ -1479,6 +1489,7 @@ class SettingsPage(QFrame):
         self.hk_switch.setChecked(bool(s.hotkeys_enabled))
         self.hk_switch.blockSignals(False)
         self.hk_stop_all.set_hotkey(s.hotkey_stop_all, reset_message=reset)
+        self.hk_pause.set_hotkey(s.hotkey_pause, reset_message=reset)
         text, level, tip = self._hk.status()
         self.hk_status.set_status(text, level, tip)
 

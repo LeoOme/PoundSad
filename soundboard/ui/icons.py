@@ -183,6 +183,11 @@ def draw_symbol(p: QPainter, name: str, rect: QRectF, color: QColor) -> None:
         p.setPen(Qt.NoPen)
         p.setBrush(color)
         p.drawRoundedRect(QRectF(6.5, 6.5, 11, 11), 2.2, 2.2)
+    elif name == "pause":
+        p.setPen(Qt.NoPen)
+        p.setBrush(color)
+        for x in (7.0, 13.5):
+            p.drawRoundedRect(QRectF(x, 6, 3.5, 12), 1.2, 1.2)
     elif name == "play":
         p.setPen(_pen(color, 1.2))
         p.setBrush(color)

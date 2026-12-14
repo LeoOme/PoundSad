@@ -49,6 +49,11 @@ _ENUM_FIELDS = {
 _BOOL_FIELDS = ("monitor_enabled", "mic_enabled", "hotkeys_enabled", "start_minimized", "close_to_tray",
                 "tray_notice_shown")
 _VOLUME_FIELDS = ("monitor_volume", "mic_volume")
+_SETTINGS_HOTKEYS = ("hotkey_stop_all", "hotkey_pause")   # app-wide global hotkeys
+
+
+def _settings_hotkey_label(field: str) -> str:
+    return tr("Stop all") if field == "hotkey_stop_all" else tr("Pause/Resume")
 _OPT_STR_FIELDS = ("monitor_device", "mic_source", "mic_passthrough", "window_geometry", "download_dir")
 DOWNLOAD_SUBDIR = "soundboard"
 
@@ -107,6 +112,7 @@ class Settings:
     download_dir: str | None = None      # web downloads; None = <Music folder>/soundboard
     hotkeys_enabled: bool = True         # master switch for all global hotkeys
     hotkey_stop_all: str | None = None   # global hotkey for "Stop all"
+    hotkey_pause: str | None = None      # global hotkey for "Pause/Resume" (toggle)
     start_minimized: bool = True         # when started at login: only the tray icon, no window
     close_to_tray: bool = True           # closing the window keeps the app (and hotkeys) running
     language: str = "auto"               # "auto" (desktop locale) | "it" | "en"; applied at restart
@@ -294,7 +300,7 @@ def _coerce_setting(name: str, value, *, strict: bool):
                                  field=name, value=repr(value)))
             return default
         return _clamp_volume(value, default)
-    if name == "hotkey_stop_all":
+    if name in _SETTINGS_HOTKEYS:
         try:
             return normalize_hotkey(value)
         except ValueError:
@@ -475,19 +481,22 @@ class Library(QObject):
                 setattr(s, f, getattr(new, f))
             self._changed_sounds()
 
-    def hotkey_owner(self, hotkey: str | None, exclude=None) -> str | None:
+    def hotkey_owner(self, hotkey: str | None, exclude=None, settings=None) -> str | None:
         """Description (translated) of what already uses `hotkey` in this app, or None.
 
-        `exclude` is (sound_id, field) or ("settings", "hotkey_stop_all") to skip the slot
-        being edited."""
+        `exclude` is (sound_id, field) or ("settings", <field in _SETTINGS_HOTKEYS>) to skip
+        the slot being edited; `settings` (default: the current ones) are the app-wide keys
+        to check against."""
         try:
             hk = normalize_hotkey(hotkey)
         except ValueError:
             return None
         if hk is None:
             return None
-        if exclude != ("settings", "hotkey_stop_all") and self.settings.hotkey_stop_all == hk:
-            return tr("Stop all")
+        settings = settings or self.settings
+        for field in _SETTINGS_HOTKEYS:
+            if exclude != ("settings", field) and getattr(settings, field) == hk:
+                return _settings_hotkey_label(field)
         for snd in self._sounds:
             for field in ("hotkey_play", "hotkey_stop"):
                 if exclude == (snd.id, field):
@@ -591,13 +600,16 @@ class Library(QObject):
             if key not in _SETTINGS_FIELDS:
                 raise ValueError(tr("Unknown setting: {name}", name=key))
             values[key] = _coerce_setting(key, value, strict=True)
-            if key == "hotkey_stop_all" and values[key] is not None \
-                    and values[key] != self.settings.hotkey_stop_all:
-                owner = self.hotkey_owner(values[key], exclude=("settings", "hotkey_stop_all"))
+        new = dataclasses.replace(self.settings, **values)
+        # Only keys set by this call are checked, against the other app-wide keys as they will
+        # be after it (so a key can move from one to the other in one call).
+        for key in _SETTINGS_HOTKEYS:
+            if key in values and values[key] is not None \
+                    and values[key] != getattr(self.settings, key):
+                owner = self.hotkey_owner(values[key], exclude=("settings", key), settings=new)
                 if owner is not None:
                     raise ValueError(tr("Shortcut {key} is already used by: {owner}",
                                         key=values[key], owner=owner))
-        new = dataclasses.replace(self.settings, **values)
         if new != self.settings:
             self.settings = new
             self._schedule_save()
@@ -676,6 +688,8 @@ class Library(QObject):
             for key in _SETTINGS_FIELDS:
                 if key in settings:
                     values[key] = _coerce_setting(key, settings[key], strict=False)
+            if values.get("hotkey_pause") and values.get("hotkey_pause") == values.get("hotkey_stop_all"):
+                values["hotkey_pause"] = None   # hand-edited clash: Stop all keeps the key
             self.settings = Settings(**values)
             self._settings_extra = {k: v for k, v in settings.items() if k not in _SETTINGS_FIELDS}
 

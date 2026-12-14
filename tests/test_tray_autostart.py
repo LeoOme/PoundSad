@@ -173,8 +173,19 @@ pump(0.1)
 check("tray: available -> QSystemTrayIcon created", isinstance(tray.icon, QSystemTrayIcon))
 check("tray: quitOnLastWindowClosed off while the tray exists", not app.quitOnLastWindowClosed())
 check("tray: menu items", [a.text() for a in tray.menu.actions() if not a.isSeparator()]
-      == ["Mostra PoundSad", "Ferma tutto", "Ascoltami", "Suona nel microfono", "Scorciatoie attive", "Esci"],
+      == ["Mostra PoundSad", "Pausa", "Ferma tutto", "Ascoltami", "Suona nel microfono",
+          "Scorciatoie attive", "Esci"],
       str([a.text() for a in tray.menu.actions()]))
+check("tray: Pausa disabled with nothing playing", not tray.act_pause.isEnabled())
+eng.trigger(lib.sounds[0].id); tray.sync()
+check("tray: Pausa enabled while a sound plays", tray.act_pause.isEnabled()
+      and tray.act_pause.text() == "Pausa")
+tray.act_pause.trigger(); tray.sync()
+check("tray: Pausa pauses, then reads Riprendi", eng.is_paused()
+      and tray.act_pause.text() == "Riprendi" and tray.act_pause.isEnabled())
+tray.act_pause.trigger(); tray.sync()
+check("tray: Riprendi resumes", not eng.is_paused() and tray.act_pause.text() == "Pausa")
+eng.stop_all(); eng.calls.clear(); tray.sync()
 check("tray: checkables reflect settings",
       tray.act_monitor.isChecked() and not tray.act_mic.isChecked() and tray.act_hotkeys.isChecked())
 check("tray: mic disabled without a mic source", not tray.act_mic.isEnabled())

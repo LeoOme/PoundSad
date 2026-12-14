@@ -78,7 +78,8 @@ MainWindow(library, engine, router, hotkeys)  ◄── WebImporter (started/fin
   (monitor, mic, devices, policies, download folder) into library settings and router calls. It
   also computes the mic-injection status text.
 - **`HotkeyController`** watches the library and keeps KDE's bindings in sync. Key presses call
-  `engine.trigger(id)` (so the play policies apply), `engine.stop(id)` or `engine.stop_all()`.
+  `engine.trigger(id)` (so the play policies apply), `engine.stop(id)`, `engine.stop_all()` or
+  `engine.toggle_pause()`.
 
 ### Startup and shutdown
 
@@ -140,7 +141,7 @@ Environment variables for tests:
   `hotkey_stop`, and the edit fields (see [Edit pipeline](#edit-pipeline)).
 - `Settings` hold the view mode, the global policies (`other_sounds_policy`: overlap/stop;
   `same_sound_policy`: overlap/restart/stop), the monitor and mic outputs (enabled, device or
-  source, volume), the shortcuts (`hotkeys_enabled`, `hotkey_stop_all`), the download folder, the
+  source, volume), the shortcuts (`hotkeys_enabled`, `hotkey_stop_all`, `hotkey_pause`), the download folder, the
   tray and startup options, and `language`.
 - `effective_play_mode(id)` / `effective_stop_others(id)` resolve per-sound overrides against
   the global settings. The engine uses them on every trigger.
@@ -167,6 +168,12 @@ Environment variables for tests:
 - A voice ends when its sink goes idle *and* its device is at the end. An idle state with data
   left is an underrun and is ignored. The sink is deleted a little later (`DRAIN_MS`), so the
   last milliseconds queued in the server are not cut. A watchdog cleans up stuck voices.
+- Pause: `pause_all()` suspends the sinks of the voices playing at that moment (`QAudioSink.suspend`:
+  the stream is corked, its position and queued data are kept) and `resume_all()` resumes them;
+  `toggle_pause()` is what the button, the tray and the shortcut call, `paused_changed` tells the
+  UI. A paused sink has no watchdog deadline; it gets a new one from the data left at resume.
+  Voices started while paused play normally; a sound still decoding when pausing starts at
+  resume. The editor preview is not paused.
 - Volume: `sound.volume × output volume`, mapped through Qt's cubic volume curve, the same
   perceptual curve PipeWire and the Plasma volume applet use.
 - The *mic copy* of a voice is played only into the internal sink (`soundboard_inject`), and only
@@ -206,7 +213,8 @@ On `trigger(id)`, the engine resolves the effective play mode for the sound:
 - `stop`: toggle, so if the sound is playing it stops, otherwise it starts.
 
 If `stop_others` applies, all other sounds stop first. `stop_all()` stops everything, including
-the editor preview.
+the editor preview. Paused sounds count as playing for these policies: `restart` replaces a
+paused voice with a new one, `stop` stops it, and `stop_all()` also ends the pause.
 
 ## PipeWire routing (`pipewire_router.py`)
 
@@ -357,7 +365,7 @@ action ids and engine calls) and syncs the Library through a `_Backend`:
 ## Global shortcuts (`hotkeys.py`)
 
 - Backend: KDE's **KGlobalAccel** over D-Bus (`org.kde.kglobalaccel`). Action ids are
-  `play/<sound_id>`, `stop/<sound_id>` and `stop_all`, in the component `soundboard`. There are
+  `play/<sound_id>`, `stop/<sound_id>`, `stop_all` and `pause` (a toggle), in the component `soundboard`. There are
   no default keys: the user assigns them.
 - **Key format:** the portable `QKeySequence` text of *one* combination, canonicalized by
   `config.normalize_hotkey()` (`alt+f12` → `Alt+F12`). Multi-key sequences and bare modifiers are
@@ -498,7 +506,7 @@ specified in [IMPORT_PROTOCOL.md](IMPORT_PROTOCOL.md); this section covers the i
 
 ## Tray and autostart
 
-- `tray.TrayController` owns the `QSystemTrayIcon` and its menu: show/hide, *Stop all*, hear
+- `tray.TrayController` owns the `QSystemTrayIcon` and its menu: show/hide, *Pause*/*Resume*, *Stop all*, hear
   myself, play into microphone, shortcuts on/off, quit. It also handles close-to-tray (through the
   window's `close_hook`) and the `--minimized` start, which waits up to 15 s for the panel's tray
   to appear at login. Tray availability can be injected, so the logic is testable offscreen.

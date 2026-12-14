@@ -11,6 +11,7 @@ from _util import make_tone
 
 class FakeEngine(QObject):
     playing_changed = Signal(str, bool)
+    paused_changed = Signal(bool)
     error = Signal(str, str)
 
     def __init__(self, library, parent=None):
@@ -19,6 +20,7 @@ class FakeEngine(QObject):
         self.calls: list[tuple[str, str | None]] = []
         self._playing: set[str] = set()
         self.durations: dict[str, int] = {}
+        self._paused = False
 
     def trigger(self, sid):
         self.calls.append(("trigger", sid))
@@ -37,6 +39,19 @@ class FakeEngine(QObject):
         self.calls.append(("stop_all", None))
         for sid in list(self._playing):
             self.stop(sid, record=False)
+        self._set_paused(False)
+
+    def toggle_pause(self):
+        self.calls.append(("toggle_pause", None))
+        self._set_paused(not self._paused and bool(self._playing))
+
+    def is_paused(self):
+        return self._paused
+
+    def _set_paused(self, paused):
+        if paused != self._paused:
+            self._paused = paused
+            self.paused_changed.emit(paused)
 
     def is_playing(self, sid):
         return sid in self._playing

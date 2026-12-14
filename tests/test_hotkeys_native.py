@@ -58,6 +58,7 @@ class FakeEngine:
     def trigger(self, sid): self.calls.append(("trigger", sid))
     def stop(self, sid): self.calls.append(("stop", sid))
     def stop_all(self): self.calls.append(("stop_all", None))
+    def toggle_pause(self): self.calls.append(("toggle_pause", None))
 
 
 class FakeBackend(_Backend):
@@ -291,6 +292,15 @@ check("presses dispatched to the engine",
       engine.calls == [("trigger", ids[0]), ("stop", ids[0]), ("stop_all", None), ("trigger", ids[1])],
       str(engine.calls))
 check("last_dispatch", ctrl.last_dispatch and ctrl.last_dispatch[0] == f"play/{ids[1]}")
+lib.update_settings(hotkey_pause="Ctrl+Alt+F8"); pump(0.3)
+check("pause key registered", C("Ctrl+Alt+F8") in fb.held(), str(fb.held()))
+engine.calls.clear()
+fb.press("Ctrl+Alt+F8"); pump(0.05)
+check("pause key toggles pause", engine.calls == [("toggle_pause", None)]
+      and ctrl.last_dispatch[0] == "pause", str(engine.calls))
+lib.update_settings(hotkey_pause=None); pump(0.3)
+check("pause key released", C("Ctrl+Alt+F8") not in fb.held(), str(fb.held()))
+engine.calls.clear()
 
 # debounced sync
 n0 = fb.registers()

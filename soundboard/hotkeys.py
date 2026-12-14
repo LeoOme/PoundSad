@@ -1,6 +1,6 @@
 """Global hotkeys through KDE's KGlobalAccel (D-Bus), kept in sync with the Library.
 
-Action ids: ``play/<sound_id>``, ``stop/<sound_id>``, ``stop_all`` in the component
+Action ids: ``play/<sound_id>``, ``stop/<sound_id>``, ``stop_all``, ``pause`` in the component
 ``COMPONENT`` (env ``SOUNDBOARD_HOTKEY_COMPONENT`` overrides it, for tests).
 
 Behaviour of kglobalacceld 6.8 that shapes this module (verified on Plasma 6.8.3):
@@ -70,6 +70,7 @@ _TIMEOUT_ERRORS = ("org.freedesktop.DBus.Error.NoReply", "org.freedesktop.DBus.E
                    "org.freedesktop.DBus.Error.TimedOut")
 
 STOP_ALL = "stop_all"
+PAUSE = "pause"          # toggles pause/resume of all sounds
 
 
 def hotkey_to_int(hotkey: str | None) -> int:
@@ -565,6 +566,9 @@ class HotkeyController(QObject):
         hk = self._library.settings.hotkey_stop_all
         if hk:
             want[STOP_ALL] = (hk, tr("Stop all sounds"))
+        hk = self._library.settings.hotkey_pause
+        if hk:
+            want[PAUSE] = (hk, tr("Pause/resume all sounds"))
         return want
 
     @Slot()
@@ -711,6 +715,10 @@ class HotkeyController(QObject):
             self.last_dispatch = (action, time.perf_counter())
             engine.stop_all()
             return
+        if action == PAUSE:
+            self.last_dispatch = (action, time.perf_counter())
+            engine.toggle_pause()
+            return
         kind, _, sound_id = action.partition("/")
         if not sound_id or self._library.get(sound_id) is None:
             return
@@ -751,6 +759,8 @@ class HotkeyController(QObject):
         try:
             if action == STOP_ALL:
                 self._library.update_settings(hotkey_stop_all=new)
+            elif action == PAUSE:
+                self._library.update_settings(hotkey_pause=new)
             else:
                 kind, _, sid = action.partition("/")
                 if self._library.get(sid) is None:

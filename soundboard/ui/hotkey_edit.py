@@ -324,7 +324,8 @@ class HotkeyBridge(QObject):
         return self.failed_bindings().get(action_id)
 
     def assigned_count(self) -> int:
-        n = 1 if self.library.settings.hotkey_stop_all else 0
+        st = self.library.settings
+        n = bool(st.hotkey_stop_all) + bool(st.hotkey_pause)
         for s in self.library.sounds:
             n += bool(s.hotkey_play) + bool(s.hotkey_stop)
         return n
@@ -353,6 +354,8 @@ class HotkeyBridge(QObject):
     def describe_action(self, action_id: str) -> str:
         if action_id == "stop_all":
             return tr("Stop all")
+        if action_id == "pause":
+            return tr("Pause/Resume")
         kind, _, sid = action_id.partition("/")
         s = self.library.get(sid) if sid else None
         name = tr("“{name}”", name=s.name) if s else sid

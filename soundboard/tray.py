@@ -96,12 +96,13 @@ class TrayController(QObject):
         self.menu = QMenu()
         self.menu.setObjectName("trayMenu")
         self.act_toggle = QAction(tr("Show {app}", app=APP_NAME), self.menu)
+        self.act_pause = QAction(tr("Pause"), self.menu)
         self.act_stop = QAction(tr("Stop all"), self.menu)
         self.act_monitor = QAction(tr("Hear myself"), self.menu, checkable=True)
         self.act_mic = QAction(tr("Play into microphone"), self.menu, checkable=True)
         self.act_hotkeys = QAction(tr("Shortcuts on"), self.menu, checkable=True)
         self.act_quit = QAction(tr("Quit"), self.menu)
-        for a in (self.act_toggle, self.act_stop):
+        for a in (self.act_toggle, self.act_pause, self.act_stop):
             self.menu.addAction(a)
         self.menu.addSeparator()
         for a in (self.act_monitor, self.act_mic, self.act_hotkeys):
@@ -110,6 +111,7 @@ class TrayController(QObject):
         self.menu.addAction(self.act_quit)
 
         self.act_toggle.triggered.connect(self.toggle_window)
+        self.act_pause.triggered.connect(self.engine.toggle_pause)
         self.act_stop.triggered.connect(self.engine.stop_all)
         self.act_monitor.triggered.connect(self._set_monitor)
         self.act_mic.triggered.connect(self._set_mic)
@@ -306,6 +308,9 @@ class TrayController(QObject):
     def sync(self) -> None:
         s = self.library.settings
         self.act_toggle.setText(tr("Hide") if self.window_shown() else tr("Show {app}", app=APP_NAME))
+        paused = self.engine.is_paused()
+        self.act_pause.setText(tr("Resume") if paused else tr("Pause"))
+        self.act_pause.setEnabled(paused or bool(self.engine.playing_ids()))
         for act, value in ((self.act_monitor, s.monitor_enabled), (self.act_mic, s.mic_enabled),
                            (self.act_hotkeys, s.hotkeys_enabled)):
             if act.isChecked() != bool(value):

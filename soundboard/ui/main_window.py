@@ -464,12 +464,16 @@ class MainWindow(QMainWindow):
         self.stop_btn.setIconSize(QSize(16, 16))
         self.stop_btn.setToolTip(tr("Stop all sounds (Esc)"))
         self.stop_btn.setCursor(Qt.PointingHandCursor)
+        self.pause_btn = QPushButton()
+        self.pause_btn.setIconSize(QSize(16, 16))
+        self.pause_btn.setCursor(Qt.PointingHandCursor)
         self.add_btn = QPushButton(tr("Add sounds"))
         self.add_btn.setObjectName("primary")
         self.add_btn.setIcon(symbol_icon("plus", theme.ACCENT_TEXT))
         self.add_btn.setIconSize(QSize(16, 16))
         self.add_btn.setToolTip(tr("Add audio or video files (Ctrl+O)"))
         self.add_btn.setCursor(Qt.PointingHandCursor)
+        ab.addWidget(self.pause_btn)
         ab.addWidget(self.stop_btn)
         ab.addWidget(self.add_btn)
         self._actions_stretch_index = ab.count()
@@ -515,6 +519,7 @@ class MainWindow(QMainWindow):
         self.nav_settings.clicked.connect(lambda: self.show_page(1))
         self.search.textChanged.connect(self._on_search)
         self.stop_btn.clicked.connect(self.stop_all)
+        self.pause_btn.clicked.connect(self.engine.toggle_pause)
         self.add_btn.clicked.connect(self.add_sounds)
         self.grid_btn.clicked.connect(lambda: self.set_view_mode("grid"))
         self.list_btn.clicked.connect(lambda: self.set_view_mode("list"))
@@ -537,6 +542,9 @@ class MainWindow(QMainWindow):
         self.detail.message.connect(self.show_message)
         self.detail.editAudioRequested.connect(self.open_editor)
         engine.playing_changed.connect(self._on_playing_changed)
+        engine.playing_changed.connect(self._sync_pause_btn)
+        engine.paused_changed.connect(self._sync_pause_btn)
+        self._sync_pause_btn()
         engine.error.connect(self._on_engine_error)
         router.error.connect(lambda msg: self.show_message(msg, "error"))
         library.sounds_changed.connect(self._update_center)
@@ -732,6 +740,19 @@ class MainWindow(QMainWindow):
 
     def stop_all(self) -> None:
         self.engine.stop_all()
+
+    def _sync_pause_btn(self, *_) -> None:
+        """"Pause" while sounds play, "Resume" while paused, disabled when there is nothing."""
+        paused = self.engine.is_paused()
+        if paused:
+            self.pause_btn.setText(tr("Resume"))
+            self.pause_btn.setIcon(symbol_icon("play", theme.TEXT))
+            self.pause_btn.setToolTip(tr("Resume the paused sounds from where they were"))
+        else:
+            self.pause_btn.setText(tr("Pause"))
+            self.pause_btn.setIcon(symbol_icon("pause", theme.TEXT))
+            self.pause_btn.setToolTip(tr("Pause the sounds that are playing, where they are"))
+        self.pause_btn.setEnabled(paused or bool(self.engine.playing_ids()))
 
     def _on_playing_changed(self, sound_id: str, playing: bool) -> None:
         self.model.set_playing(sound_id, playing)

@@ -23,6 +23,32 @@ w = MainWindow(lib, eng, FakeRouter(), hotkeys=hk)
 w.resize(1400, 850); w.show(); pump(0.2)
 ids = [s.id for s in lib.sounds]
 
+# --- Pause/Resume button (toolbar) and its global shortcut row (Settings)
+pb = w.pause_btn
+check("pause button: Pausa, disabled with nothing playing", pb.text() == "Pausa" and not pb.isEnabled())
+eng.trigger(ids[0]); pump(0.05)
+check("pause button enabled while a sound plays", pb.isEnabled())
+QTest.mouseClick(pb, Qt.LeftButton); pump(0.05)
+check("click pauses, button reads Riprendi", eng.is_paused() and pb.text() == "Riprendi"
+      and pb.isEnabled() and ("toggle_pause", None) in eng.calls)
+QTest.mouseClick(pb, Qt.LeftButton); pump(0.05)
+check("click again resumes, button reads Pausa", not eng.is_paused() and pb.text() == "Pausa")
+QTest.mouseClick(pb, Qt.LeftButton); pump(0.05)
+eng.stop_all(); pump(0.05)
+check("stop all while paused: Pausa, disabled", not eng.is_paused() and pb.text() == "Pausa"
+      and not pb.isEnabled())
+eng.calls.clear()
+row = w.settings_page.hk_pause
+check("settings: Pausa/Riprendi row", row.caption.text().startswith("Pausa/Riprendi"), row.caption.text())
+row.edit.hotkeyChanged.emit("Alt+F6"); pump(0.05)
+check("settings: pause key saved", lib.settings.hotkey_pause == "Alt+F6")
+lib.update_settings(hotkey_stop_all="Alt+F5")
+w.settings_page.hk_stop_all.edit.hotkeyChanged.emit("Alt+F6"); pump(0.05)
+check("settings: stop-all key clashing with pause refused", lib.settings.hotkey_stop_all == "Alt+F5")
+row.edit.hotkeyChanged.emit(None); pump(0.05)
+lib.update_settings(hotkey_stop_all=None)
+check("settings: pause key cleared", lib.settings.hotkey_pause is None)
+
 
 def triggers():
     return [c for c in eng.calls if c[0] == "trigger"]

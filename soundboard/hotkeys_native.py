@@ -2,7 +2,7 @@
 
 Drop-in replacement for ``hotkeys.HotkeyController`` (KDE KGlobalAccel) on the systems that have
 no KGlobalAccel: same signals, same methods, same action ids (``play/<sound_id>``,
-``stop/<sound_id>``, ``stop_all``), same semantics as seen by the UI (``ui/hotkey_edit.py``).
+``stop/<sound_id>``, ``stop_all``, ``pause``), same semantics as seen by the UI (``ui/hotkey_edit.py``).
 
 The OS part sits behind a small backend interface (``_Backend``) so the controller logic can be
 tested on Linux with a fake backend:
@@ -48,6 +48,7 @@ from .i18n import tr
 from .platform_support import IS_MACOS, IS_WINDOWS
 
 STOP_ALL = "stop_all"
+PAUSE = "pause"          # toggles pause/resume of all sounds
 CAPTURE_TIMEOUT_MS = 15_000      # safety net: same as the KDE controller
 CALL_TIMEOUT_S = 1.0             # Windows: max wait for the hotkey thread (never block the GUI long)
 RETRY_MIN_MS = 2_000             # the OS didn't answer (ERR_TIMEOUT): retry the sync later
@@ -1093,6 +1094,9 @@ class NativeHotkeyController(QObject):
         hk = self._library.settings.hotkey_stop_all
         if hk:
             want[STOP_ALL] = (hk, tr("Stop all sounds"))
+        hk = self._library.settings.hotkey_pause
+        if hk:
+            want[PAUSE] = (hk, tr("Pause/resume all sounds"))
         return want
 
     @Slot()
@@ -1244,6 +1248,10 @@ class NativeHotkeyController(QObject):
         if action == STOP_ALL:
             self.last_dispatch = (action, time.perf_counter())
             engine.stop_all()
+            return
+        if action == PAUSE:
+            self.last_dispatch = (action, time.perf_counter())
+            engine.toggle_pause()
             return
         kind, _, sound_id = action.partition("/")
         if not sound_id or self._library.get(sound_id) is None:

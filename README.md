@@ -36,7 +36,7 @@ PoundSad is a PySide6 desktop app for PipeWire. Your friends on Discord hear the
 - **Low latency.** Each sound is decoded once to PCM and cached in memory. Every playing voice is its own PipeWire stream, and PipeWire does the mixing.
 - **Microphone injection without a virtual mic.** Pick the source your voice apps already record from (e.g. *Easy Effects Source*). PoundSad links its audio into every app recording from it. See [How mic injection works](#en-how).
 - **Hear myself:** choose the output device, with separate volumes for you and for the microphone.
-- **Global shortcuts** through KDE's KGlobalAccel: play and stop per sound, and *Stop all*. They work while a game or another window has focus. Keys already used by KDE or another app are refused, never stolen.
+- **Global shortcuts** through KDE's KGlobalAccel: play and stop per sound, *Stop all* and *Pause/Resume*. They work while a game or another window has focus. Keys already used by KDE or another app are refused, never stolen.
 - **Non-destructive audio editor:** waveform with zoom, trim handles, fade in/out, gain, normalize, a preview that plays only in your headphones (never into the mic), and export to mp3 / ogg / opus / wav / flac / m4a. The original file is never modified.
 - **Effects in the editor:** pitch (±12 semitones, same speed), speed (0.5×–2×, same pitch), reverse, and one effect with an intensity: echo, telephone, bass boost, robot or distortion.
 - **Web import:** the add buttons on sites like [uwupad.me](https://uwupad.me) open `soundpad://` links, which PoundSad handles. You can also drag a link to an audio file from your browser into the window. Downloads go to a folder you choose.
@@ -161,6 +161,7 @@ There is no pip package yet: `pyproject.toml` only holds metadata.
 - **Click** a sound to select it. The detail panel on the right shows its name, icon, volume, play mode, loop, shortcuts and **Edit audio…**.
 - **Double-click** a sound (or press Enter) to play it. In list view, each row also has a play button.
 - **Stop all:** the button in the toolbar, or Esc.
+- **Pause/Resume:** the button in the toolbar (or the tray menu) pauses the sounds that are playing where they are, and resumes them from there. A sound started while others are paused plays normally.
 - **Icon:** click the icon in the detail panel, or drop an image onto a sound. Without an image, a letter tile is drawn.
 - **Reorder:** drag sounds within the board. **Search** (Ctrl+F) filters as you type.
 - Right-click a sound for more actions (edit, change icon, delete, …).
@@ -175,7 +176,7 @@ There is no pip package yet: `pyproject.toml` only holds metadata.
 
 #### Global shortcuts (KDE Plasma)
 
-In the detail panel, click the shortcut field (or the shortcut line under a tile), then press a key combination, e.g. `Alt+F12`. Each sound can have a *play* and a *stop* key, and Settings has a *Stop all* key. Keys already used by KDE or another app are refused, with the name of the owner. Enter, Tab and Space without Ctrl, Alt or Meta are refused too, because every app uses them for keyboard navigation. The shortcuts also appear in System Settings → Shortcuts, and changes made there are taken back into PoundSad. A toolbar button turns all shortcuts on or off.
+In the detail panel, click the shortcut field (or the shortcut line under a tile), then press a key combination, e.g. `Alt+F12`. Each sound can have a *play* and a *stop* key, and Settings has a *Stop all* key and a *Pause/Resume* key (the same key pauses and resumes). Keys already used by KDE or another app are refused, with the name of the owner. Enter, Tab and Space without Ctrl, Alt or Meta are refused too, because every app uses them for keyboard navigation. The shortcuts also appear in System Settings → Shortcuts, and changes made there are taken back into PoundSad. A toolbar button turns all shortcuts on or off.
 
 Shortcuts work only while PoundSad is running. Use the tray and start at login to keep them available. If PoundSad crashes or is killed, its keys are released automatically, so they don't stay blocked system-wide.
 
@@ -375,7 +376,7 @@ Le schermate sono [in cima alla pagina](#top) e nella [sezione inglese](#english
 - **Bassa latenza.** Ogni suono viene decodificato una sola volta in PCM e tenuto in memoria. Ogni voce in riproduzione è un flusso PipeWire separato, e il mixaggio lo fa PipeWire.
 - **Iniezione nel microfono senza microfono virtuale.** Scegli la sorgente da cui registrano già le tue app vocali (es. *Easy Effects Source*). PoundSad collega il suo audio a ogni app che registra da lì. Vedi [Come funziona l'iniezione nel microfono](#it-come).
 - **Ascoltami:** scegli il dispositivo di uscita, con volumi separati per te e per il microfono.
-- **Scorciatoie globali** tramite KGlobalAccel di KDE: riproduci e ferma per ogni suono, più *Ferma tutto*. Funzionano anche mentre un gioco o un'altra finestra è in primo piano. I tasti già usati da KDE o da altre app vengono rifiutati, mai rubati.
+- **Scorciatoie globali** tramite KGlobalAccel di KDE: riproduci e ferma per ogni suono, più *Ferma tutto* e *Pausa/Riprendi*. Funzionano anche mentre un gioco o un'altra finestra è in primo piano. I tasti già usati da KDE o da altre app vengono rifiutati, mai rubati.
 - **Editor audio non distruttivo:** forma d'onda con zoom, maniglie di taglio, dissolvenza in entrata e in uscita, amplificazione, normalizzazione, anteprima solo in cuffia (mai nel microfono) ed esportazione in mp3 / ogg / opus / wav / flac / m4a. Il file originale non viene mai modificato.
 - **Effetti nell'editor:** tono (±12 semitoni, stessa velocità), velocità (da 0,5× a 2×, stesso tono), inversione e un effetto con la sua intensità: eco, telefono, bassi potenziati, robot o distorsione.
 - **Importazione dal web:** i pulsanti per aggiungere i suoni di siti come [uwupad.me](https://uwupad.me) aprono link `soundpad://`, che PoundSad gestisce. Puoi anche trascinare nella finestra un link a un file audio dal browser. I download finiscono in una cartella a tua scelta.
@@ -500,6 +501,7 @@ Non c'è ancora un pacchetto pip: `pyproject.toml` contiene solo i metadati.
 - **Clic** su un suono per selezionarlo. Il pannello dei dettagli a destra mostra nome, icona, volume, modalità di riproduzione, ripetizione, scorciatoie e **Modifica audio…**.
 - **Doppio clic** su un suono (o Invio) per riprodurlo. Nella vista a elenco ogni riga ha anche un pulsante di riproduzione.
 - **Ferma tutto:** il pulsante nella barra in alto, oppure Esc.
+- **Pausa/Riprendi:** il pulsante nella barra in alto (o il menu del tray) mette in pausa i suoni in riproduzione nel punto in cui sono, e li riprende da lì. Un suono avviato mentre gli altri sono in pausa suona normalmente.
 - **Icona:** clicca l'icona nel pannello dei dettagli, oppure trascina un'immagine su un suono. Senza immagine viene disegnato un riquadro con l'iniziale.
 - **Riordinare:** trascina i suoni nella griglia. La **ricerca** (Ctrl+F) filtra mentre scrivi.
 - Clic destro su un suono per altre azioni (modifica, cambia icona, elimina, …).
@@ -514,7 +516,7 @@ Non c'è ancora un pacchetto pip: `pyproject.toml` contiene solo i metadati.
 
 #### Scorciatoie globali (KDE Plasma)
 
-Nel pannello dei dettagli clicca il campo della scorciatoia (o la riga della scorciatoia sotto un riquadro), poi premi una combinazione di tasti, per esempio `Alt+F12`. Ogni suono può avere un tasto per *riprodurre* e uno per *fermare*, e nelle Impostazioni c'è un tasto per *Ferma tutto*. I tasti già usati da KDE o da un'altra app vengono rifiutati, indicando chi li usa. Vengono rifiutati anche Invio, Tab e Spazio senza Ctrl, Alt o Meta, perché tutte le app li usano per muoversi con la tastiera. Le scorciatoie compaiono anche in Impostazioni di sistema → Scorciatoie, e le modifiche fatte lì vengono riprese da PoundSad. Un pulsante nella barra in alto attiva o disattiva tutte le scorciatoie.
+Nel pannello dei dettagli clicca il campo della scorciatoia (o la riga della scorciatoia sotto un riquadro), poi premi una combinazione di tasti, per esempio `Alt+F12`. Ogni suono può avere un tasto per *riprodurre* e uno per *fermare*, e nelle Impostazioni ci sono un tasto per *Ferma tutto* e uno per *Pausa/Riprendi* (lo stesso tasto mette in pausa e riprende). I tasti già usati da KDE o da un'altra app vengono rifiutati, indicando chi li usa. Vengono rifiutati anche Invio, Tab e Spazio senza Ctrl, Alt o Meta, perché tutte le app li usano per muoversi con la tastiera. Le scorciatoie compaiono anche in Impostazioni di sistema → Scorciatoie, e le modifiche fatte lì vengono riprese da PoundSad. Un pulsante nella barra in alto attiva o disattiva tutte le scorciatoie.
 
 Le scorciatoie funzionano solo mentre PoundSad è in esecuzione. Usa l'area di notifica e l'avvio all'accesso per averle sempre disponibili. Se PoundSad va in crash o viene terminato, i suoi tasti vengono liberati automaticamente, così non restano bloccati in tutto il sistema.
 

@@ -59,6 +59,8 @@
   "No audio output is available: sounds aren't being sent into the microphone until one is connected.": "Nessuna uscita audio disponibile: i suoni non vengono inviati al microfono finché non ne colleghi una.",
   "No space left on the disk": "Spazio su disco esaurito",
   "Not a regular file: {path}": "Non è un file normale: {path}",
+  "Pause/Resume": "Pausa/Riprendi",
+  "Pause/resume all sounds": "Metti in pausa/riprendi tutti i suoni",
   "Permission denied: {path}": "Permesso negato: {path}",
   "PipeWire monitoring stopped; retrying…": "Il monitoraggio di PipeWire si è interrotto; nuovo tentativo in corso…",
   "Play and Stop can't have the same shortcut": "Riproduci e Ferma non possono avere la stessa scorciatoia",

@@ -21,6 +21,12 @@ Design
   ``playing_ids`` are answered synchronously from that bookkeeping.
 * Looping voices read from ``_LoopDevice`` (a tiny ``QIODevice`` that wraps its read position),
   so a loop never re-creates the sink and has no gap.
+* Pause (``pause_all`` / ``resume_all`` / ``toggle_pause``): the voices playing at that moment
+  have their sinks ``suspend()``-ed (the position and the data queued in the server are kept)
+  and ``resume()``-d later; a paused sink has no watchdog deadline, it gets a new one from the
+  data left at resume. Voices started while paused play normally; a sound still being decoded
+  when pausing starts at resume. Paused voices still count in ``playing_ids`` and play policies
+  (restart / stop / stop others) and ``stop_all`` treat them as playing.
 * End of a voice: the sink goes ``IdleState`` *and* its device is at end (an Idle with data left
   is an underrun and is ignored). The sink is stopped/deleted ``DRAIN_MS`` later, because
   stopping right at Idle truncates the last few ms still queued in the server. A watchdog
@@ -1116,7 +1122,8 @@ class _LoopDevice(QIODevice):
 
 class _SinkEntry:
     """One playing QAudioSink (one output of one voice) inside a worker."""
-    __slots__ = ("vid", "kind", "sink", "io", "deadline", "duration_s", "t_request", "looping")
+    __slots__ = ("vid", "kind", "sink", "io", "deadline", "duration_s", "t_request", "looping",
+                 "paused")
 
     def __init__(self, vid: int, kind: str, sink: QAudioSink, io: QIODevice, duration_s: float,
                  t_request: float | None, looping: bool):
@@ -1127,6 +1134,7 @@ class _SinkEntry:
         self.duration_s = duration_s
         self.t_request = t_request
         self.looping = looping
+        self.paused = False                 # suspended by pause_all: no deadline until resumed
         self.deadline = None if looping else self.deadline_from(time.monotonic(), duration_s)
 
     @staticmethod
@@ -1239,6 +1247,28 @@ class _PlaybackWorker(QObject):
             self.sink_ended.emit(entry.vid, entry.kind)
 
     @Slot(object)
+    def suspend_voices(self, vids) -> None:
+        """Pause: the sinks keep their position (and the data already queued in the server)."""
+        vids = set(vids)
+        for (vid, _), entry in self._entries.items():
+            if vid in vids and not entry.paused:
+                entry.paused = True
+                entry.deadline = None       # a paused voice can last forever
+                entry.sink.suspend()
+
+    @Slot(object)
+    def resume_voices(self, vids) -> None:
+        vids = set(vids)
+        now = time.monotonic()
+        for (vid, _), entry in self._entries.items():
+            if vid not in vids or not entry.paused:
+                continue
+            entry.paused = False
+            if not entry.looping:
+                entry.deadline = _SinkEntry.deadline_from(now, self._remaining_s(entry))
+            entry.sink.resume()
+
+    @Slot(object)
     def set_gains(self, gains: dict) -> None:
         for (vid, kind), entry in self._entries.items():
             gain = gains.get(vid, {}).get(kind)
@@ -1260,12 +1290,11 @@ class _PlaybackWorker(QObject):
             if v != vid or not entry.looping:
                 continue
             entry.looping = False
-            io = entry.io
-            remaining = entry.duration_s
-            if isinstance(io, _LoopDevice):
-                io.looping = False          # finish the current pass, then end of data
-                remaining = max(0.0, (io._size - io._pos) / BYTES_PER_SEC)
-            entry.deadline = _SinkEntry.deadline_from(time.monotonic(), remaining)
+            if isinstance(entry.io, _LoopDevice):
+                entry.io.looping = False    # finish the current pass, then end of data
+            if not entry.paused:            # paused: resume_voices sets the deadline
+                entry.deadline = _SinkEntry.deadline_from(time.monotonic(),
+                                                          self._remaining_s(entry))
 
     @Slot()
     def shutdown(self) -> None:
@@ -1282,6 +1311,17 @@ class _PlaybackWorker(QObject):
             QThread.currentThread().quit()
 
     # ----------------------------------------------------------------- internals
+    @staticmethod
+    def _remaining_s(entry: _SinkEntry) -> float:
+        """Seconds of data the sink has not read yet (an upper bound for the watchdog)."""
+        io = entry.io
+        try:
+            if isinstance(io, _LoopDevice):
+                return max(0.0, (io._size - io._pos) / BYTES_PER_SEC)
+            return max(0.0, io.bytesAvailable() / BYTES_PER_SEC)
+        except RuntimeError:
+            return entry.duration_s
+
     def _state_callback(self, entry: _SinkEntry):
         return lambda: self._on_state(entry)
 
@@ -1359,7 +1399,7 @@ class _PlaybackWorker(QObject):
     def _on_watchdog(self) -> None:
         now = time.monotonic()
         for entry in list(self._entries.values()):
-            if entry.deadline is not None and now > entry.deadline:
+            if entry.deadline is not None and not entry.paused and now > entry.deadline:
                 self._entries.pop((entry.vid, entry.kind), None)
                 self._detach(entry)
                 self._dispose(entry.sink, entry.io)
@@ -1380,6 +1420,7 @@ class _WorkerLink(QObject):
 
 class AudioEngine(QObject):
     playing_changed = Signal(str, bool)   # sound_id, any voice of it playing
+    paused_changed = Signal(bool)         # is_paused() changed
     error = Signal(str, str)              # sound_id, translated message
     # Editor preview (monitor device only, never the mic)
     preview_position = Signal(int)        # trim start + ms into the edited result, ~30 Hz while playing
@@ -1393,6 +1434,8 @@ class AudioEngine(QObject):
     _cmd_stop_kind = Signal(str)
     _cmd_gains = Signal(object)
     _cmd_loop = Signal(int, bool)
+    _cmd_pause = Signal(object)
+    _cmd_resume = Signal(object)
     _cmd_shutdown = Signal()
 
     def __init__(self, library, parent=None):
@@ -1422,6 +1465,11 @@ class AudioEngine(QObject):
         self._cancelled: set[int] = set()   # killed voice ids, shared with the workers
         self._next_vid = 1
         self._reported: set[str] = set()
+        # pause_all: voices suspended where they are, and starts that were still decoding
+        # (sound_id -> count, started by resume_all); voices started later play normally
+        self._paused: set[int] = set()
+        self._paused_pending: dict[str, int] = {}
+        self._reported_paused = False
         self._known_keys: dict[str, tuple] = {s.id: self._key_of(s) for s in library.sounds}
         self._known_loop: dict[str, bool] = {s.id: s.loop for s in library.sounds}
         s = library.settings
@@ -1454,6 +1502,8 @@ class AudioEngine(QObject):
             self._cmd_stop_kind.connect(worker.stop_kind)
             self._cmd_gains.connect(worker.set_gains)
             self._cmd_loop.connect(worker.set_loop)
+            self._cmd_pause.connect(worker.suspend_voices)
+            self._cmd_resume.connect(worker.resume_voices)
             self._cmd_shutdown.connect(worker.shutdown)
             worker.sink_ended.connect(self._on_sink_ended)
             worker.sink_error.connect(self._on_sink_error)
@@ -1511,7 +1561,7 @@ class AudioEngine(QObject):
 
     def stop(self, sound_id: str) -> None:
         try:
-            self._pending.pop(sound_id, None)
+            self._drop_pending(sound_id)
             self._kill_voices(sound_id)
         finally:
             self._emit_changes()
@@ -1520,6 +1570,7 @@ class AudioEngine(QObject):
         try:
             self.stop_preview()
             self._pending.clear()
+            self._paused_pending.clear()
             if self._voices:
                 self._cancel(list(self._voices))
                 self._voices.clear()
@@ -1527,6 +1578,60 @@ class AudioEngine(QObject):
                 self._cmd_stop_all.emit()
         finally:
             self._emit_changes()
+
+    def pause_all(self) -> None:
+        """Suspend every playing sound where it is (the editor preview is not affected).
+        Sounds still being decoded start only at resume_all; sounds triggered while paused
+        play normally. Nothing playing: no-op (is_paused stays False)."""
+        try:
+            vids = [v for v in self._voices if v not in self._paused]
+            if vids:
+                self._paused.update(vids)
+                self._cmd_pause.emit(vids)
+            for sid, count in self._pending.items():
+                self._paused_pending[sid] = min(self._paused_pending.get(sid, 0) + count,
+                                                MAX_PENDING_PER_SOUND)
+            self._pending.clear()
+        finally:
+            self._emit_changes()
+
+    def resume_all(self) -> None:
+        try:
+            vids = [v for v in self._paused if v in self._voices]
+            self._paused.clear()
+            if vids:
+                self._cmd_resume.emit(vids)
+            waiting, self._paused_pending = self._paused_pending, {}
+            for sid, count in waiting.items():
+                sound = self._library.get(sid)
+                if sound is None:
+                    continue
+                key = self._key_of(sound)
+                if self._failed.get(sid) == key:
+                    continue                # decode failed while paused (already reported)
+                entry = self._cache_get(sid, key)
+                if entry is None:           # still decoding (or invalidated): start when done
+                    self._pending[sid] = min(self._pending.get(sid, 0) + count,
+                                             MAX_PENDING_PER_SOUND)
+                    self._request_decode(sid, urgent=True)
+                    continue
+                if self._library.effective_play_mode(sid) == "restart":
+                    self._kill_voices(sid)
+                for _ in range(count):
+                    self._start_voice(sound, entry)
+        except Exception:
+            traceback.print_exc()
+        finally:
+            self._emit_changes()
+
+    def toggle_pause(self) -> None:
+        if self.is_paused():
+            self.resume_all()
+        else:
+            self.pause_all()
+
+    def is_paused(self) -> bool:
+        return bool(self._paused or self._paused_pending)
 
     def is_playing(self, sound_id: str) -> bool:
         return sound_id in self._voices.values()
@@ -1704,6 +1809,7 @@ class AudioEngine(QObject):
             self._jobs.clear()
             self._queue.clear()
             self._pending.clear()
+            self._paused_pending.clear()
             self._voices.clear()
             self._voice_kinds.clear()
             self._emit_changes()
@@ -1926,16 +2032,19 @@ class AudioEngine(QObject):
             return
         mode = self._library.effective_play_mode(sid)
         stop_others = self._library.effective_stop_others(sid)
-        active = self.is_playing(sid) or sid in self._pending
+        active = self.is_playing(sid) or sid in self._pending or sid in self._paused_pending
 
         if mode == "stop" and active:
-            self._pending.pop(sid, None)
+            self._drop_pending(sid)
             self._kill_voices(sid)
             return
         if stop_others:
-            for other in (self.playing_ids() | set(self._pending)) - {sid}:
-                self._pending.pop(other, None)
+            for other in (self.playing_ids() | set(self._pending)
+                          | set(self._paused_pending)) - {sid}:
+                self._drop_pending(other)
                 self._kill_voices(other)
+        if mode == "restart":
+            self._paused_pending.pop(sid, None)   # the new start replaces it
 
         entry = self._cache_get(sid, self._key_of(sound))
         if entry is None:
@@ -1988,6 +2097,10 @@ class AudioEngine(QObject):
             floor = self._next_vid - 2048
             self._cancelled.difference_update([v for v in list(self._cancelled) if v < floor])
 
+    def _drop_pending(self, sid: str) -> None:
+        self._pending.pop(sid, None)
+        self._paused_pending.pop(sid, None)
+
     def _kill_voices(self, sid: str) -> None:
         vids = [v for v, s in self._voices.items() if s == sid]
         if not vids:
@@ -1999,6 +2112,7 @@ class AudioEngine(QObject):
         self._cmd_stop.emit(vids)
 
     def _emit_changes(self) -> None:
+        self._paused.intersection_update(self._voices)   # paused voices that ended / were killed
         current = set(self._voices.values())
         started = current - self._reported
         ended = self._reported - current
@@ -2007,6 +2121,10 @@ class AudioEngine(QObject):
             self.playing_changed.emit(sid, False)
         for sid in started:
             self.playing_changed.emit(sid, True)
+        paused = self.is_paused()
+        if paused != self._reported_paused:
+            self._reported_paused = paused
+            self.paused_changed.emit(paused)
 
     def _on_sink_ended(self, vid: int, kind: str) -> None:
         if kind == KIND_PREVIEW:
@@ -2128,7 +2246,7 @@ class AudioEngine(QObject):
                 if sound is None or self._key_of(sound) != self._known_keys[sid]:
                     self._invalidate(sid)
                     if sound is None:
-                        self._pending.pop(sid, None)
+                        self._drop_pending(sid)
                         self._kill_voices(sid)
             for sid, sound in sounds.items():
                 if sid in self._known_loop and self._known_loop[sid] != sound.loop:
@@ -2280,7 +2398,7 @@ class AudioEngine(QObject):
         self._urgent.discard(sid)
         sound = self._library.get(sid)
         if sound is None:
-            self._pending.pop(sid, None)
+            self._drop_pending(sid)
             return
         if self._key_of(sound) != job.key:      # path/edits changed while decoding
             if sid in self._pending:
@@ -2291,7 +2409,7 @@ class AudioEngine(QObject):
         self._learn_source_frames(job)
         if job.data is None:
             self._failed[sid] = job.key
-            count = self._pending.pop(sid, 0)
+            count = self._pending.pop(sid, 0) + self._paused_pending.pop(sid, 0)
             if urgent or count:
                 self.error.emit(sid, job.error_message or tr("Couldn't decode the audio file"))
             return
