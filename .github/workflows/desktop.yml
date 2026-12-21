@@ -231,7 +231,7 @@ jobs:
       # with the Linux packages); a tag with a "-" (v0.3.0-rc1) is marked as a pre-release.
       # Third-party action in the job that can write to the repository: pinned to a commit
       # (Dependabot moves the pin and its comment).
-      - uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
+      - uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
         with:
           files: dist/*
           fail_on_unmatched_files: true
