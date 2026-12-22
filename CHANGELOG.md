@@ -13,6 +13,11 @@ and versions follow [Semantic Versioning](https://semver.org/).
   plays normally; the editor preview is not paused. Paused sounds show a pause mark on their
   tile. When nothing is playing, the same button, tray entry and shortcut play the last sound
   again.
+- **myinstants.com import.** The *Add to Wave Link* button on a myinstants.com sound page opens a
+  `wavelink://` link, which PoundSad now handles like the `soundpad://` links: the sound is
+  downloaded and added under the name shown on the page. On Linux, `install.sh` and the packages
+  register the link; on Windows and macOS (where it belongs to Elgato's Wave Link) drag the button
+  into the window.
 
 ## [0.4.0] — 2026-12-10
 

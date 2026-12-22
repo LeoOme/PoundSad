@@ -10,5 +10,5 @@ Terminal=false
 Categories=AudioVideo;Audio;
 Keywords=sound;soundboard;sounds;microphone;suoni;microfono;
 Keywords[it]=soundboard;suoni;suono;microfono;
-MimeType=x-scheme-handler/soundpad;
+MimeType=x-scheme-handler/soundpad;x-scheme-handler/wavelink;
 StartupWMClass=soundboard

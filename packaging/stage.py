@@ -7,7 +7,7 @@ Layout (FHS):
     /usr/bin/poundsad, /usr/bin/poundsad-import     launchers (system python3, bundled PySide6)
     /usr/lib/poundsad/soundboard/                   the app
     /usr/lib/poundsad/vendor/                       PySide6 + shiboken6 (trimmed to what PoundSad uses)
-    /usr/share/applications/soundboard.desktop      menu entry + soundpad:// handler
+    /usr/share/applications/soundboard.desktop      menu entry + soundpad:// and wavelink:// handler
     /usr/share/icons/hicolor/scalable/apps/soundboard.svg
     /usr/share/doc/poundsad/, /usr/share/licenses/poundsad/
 

@@ -1433,9 +1433,9 @@ class SettingsPage(QFrame):
         btns.addWidget(self.dl_reset)
         btns.addStretch(1)
         dl.body.addLayout(btns)
-        h3 = QLabel(tr("Sounds added from sites like uwupad.me (soundpad:// links), or by dragging "
-                       "a link to an audio file into the window, are downloaded to this folder and "
-                       "added to the library."))
+        h3 = QLabel(tr("Sounds added from sites like uwupad.me (soundpad:// links) or myinstants.com "
+                       "(\"Add to Wave Link\" button), or by dragging a link to an audio file into the "
+                       "window, are downloaded to this folder and added to the library."))
         h3.setObjectName("hint")
         h3.setContentsMargins(162, 0, 0, 0)
         h3.setWordWrap(True)

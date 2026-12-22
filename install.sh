@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Adds PoundSad to the KDE application menu (user-local, no root needed) and registers it
-# as the handler for soundpad:// links (opened by the add buttons on sites like uwupad.me).
-# To undo the link handler: remove the x-scheme-handler/soundpad line from ~/.config/mimeapps.list.
+# as the handler for soundpad:// links (opened by the add buttons on sites like uwupad.me) and
+# wavelink:// links (the "Add to Wave Link" button on myinstants.com).
+# To undo the link handlers: remove the x-scheme-handler/soundpad and x-scheme-handler/wavelink
+# lines from ~/.config/mimeapps.list.
 # Start at login is NOT enabled here (Settings -> Startup in the app); if it already is, its
 # autostart entry is rewritten so it points at this folder.
 # PYTHON=/path/to/python ./install.sh: the interpreter with PySide6 (venv, pyenv...) for the
@@ -51,12 +53,12 @@ Terminal=false
 Categories=AudioVideo;Audio;
 Keywords=sound;soundboard;sounds;microphone;suoni;microfono;
 Keywords[it]=soundboard;suoni;suono;microfono;
-MimeType=x-scheme-handler/soundpad;
+MimeType=x-scheme-handler/soundpad;x-scheme-handler/wavelink;
 StartupWMClass=soundboard
 DESKTOP
 update-desktop-database "$apps" 2>/dev/null || true
-xdg-mime default soundboard.desktop x-scheme-handler/soundpad \
-    || echo "Warning: could not register soundpad:// links (xdg-mime)" >&2
+xdg-mime default soundboard.desktop x-scheme-handler/soundpad x-scheme-handler/wavelink \
+    || echo "Warning: could not register soundpad:// and wavelink:// links (xdg-mime)" >&2
 if command -v kbuildsycoca6 >/dev/null 2>&1; then
     kbuildsycoca6 >/dev/null 2>&1 || true   # let KDE see the new handler right away
 fi
@@ -65,3 +67,4 @@ fi
     || echo "Warning: could not refresh the start-at-login entry" >&2
 echo "Installed: $apps/soundboard.desktop"
 echo "Link soundpad:// -> $(xdg-mime query default x-scheme-handler/soundpad)"
+echo "Link wavelink:// -> $(xdg-mime query default x-scheme-handler/wavelink)"

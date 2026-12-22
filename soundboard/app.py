@@ -1,6 +1,6 @@
 """Application entry point: builds the Qt app and wires library, engine, router and UI.
 
-Command line: ``python3 -m soundboard [--minimized] [soundpad://sound/url/<url> | <http(s) url>]``,
+Command line: ``python3 -m soundboard [--minimized] [soundpad://sound/url/<url> | wavelink://sound/load?url=<url> | <http(s) url>]``,
 or ``--quit``: ask a running instance to quit normally (the Windows installer and uninstaller use
 it before replacing files) and exit at once, without starting the GUI.
 If an instance is already running, the link is forwarded to it (single-instance socket,

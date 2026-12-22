@@ -15,7 +15,7 @@ DESC="PoundSad is a soundboard for Linux desktops with PipeWire. It plays sounds
 headphones and mixes them into the microphone your voice apps already record from, without
 a virtual microphone, so filters such as Easy Effects stay on. Grid and list views, custom
 icons, overlap/stop policies, loops, KDE global shortcuts, a non-destructive audio editor,
-soundpad:// web import and a local import socket for other apps."
+soundpad:// and wavelink:// web import and a local import socket for other apps."
 URL="https://github.com/LeoOme/PoundSad"
 MAINTAINER="LeoOme <195440284+LeoOme@users.noreply.github.com>"
 

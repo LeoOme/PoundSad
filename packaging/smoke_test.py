@@ -76,8 +76,8 @@ for path in (f"{APPDIR}/soundboard/__main__.py", f"{APPDIR}/vendor/PySide6/QtCor
         continue   # minimal container images (Ubuntu's) tell dpkg to skip /usr/share/doc
     check(f"installed: {path}", os.path.isfile(path))
 desktop = open("/usr/share/applications/soundboard.desktop").read()
-check("desktop entry: Exec=poundsad %u, soundpad:// handler",
-      "Exec=poundsad %u" in desktop and "MimeType=x-scheme-handler/soundpad;" in desktop)
+check("desktop entry: Exec=poundsad %u, soundpad:// + wavelink:// handlers",
+      "Exec=poundsad %u" in desktop and "MimeType=x-scheme-handler/soundpad;x-scheme-handler/wavelink;" in desktop)
 if shutil.which("desktop-file-validate"):
     v = subprocess.run(["desktop-file-validate", "/usr/share/applications/soundboard.desktop"],
                        capture_output=True, text=True)

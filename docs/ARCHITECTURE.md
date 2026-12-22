@@ -32,7 +32,7 @@ soundboard/
   device_router.py     virtual-cable output + microphone passthrough (Windows, macOS)
   hotkeys.py           KDE KGlobalAccel over D-Bus, kept in sync with the Library (Linux)
   hotkeys_native.py    RegisterHotKey (Windows) / Carbon hot keys (macOS), same API
-  web_import.py        soundpad:// and http(s) downloads into the library
+  web_import.py        soundpad://, wavelink:// and http(s) downloads into the library
   import_server.py     local import socket: other apps (Nagare...) hand over files on disk
   import_client.py     stdlib-only client of that socket (+ small CLI), copyable by other apps
   waveform.py          asynchronous waveform peaks for the editor (ffmpeg)
@@ -99,7 +99,7 @@ the router's links and sink, and flushes the config.
 ### Single instance and command line
 
 ```
-python3 -m soundboard [--minimized] [soundpad://sound/url/<url> | <http(s) url>]
+python3 -m soundboard [--minimized] [soundpad://sound/url/<url> | wavelink://sound/load?url=<url> | <http(s) url>]
 ```
 
 If an instance is already running, the new process connects to the local socket
@@ -474,6 +474,12 @@ Processing order: **trim → reverse → pitch/speed → effect → normalize �
 - `parse_soundpad_uri()` accepts `soundpad://sound/url/<http(s) url>`. The inner URL can be raw or
   fully percent-encoded, and is decoded once. Plain http(s) links (dragged from a browser) are
   accepted too.
+- `parse_web_link()` adds the "Add to Wave Link" links of myinstants.com,
+  `wavelink://sound/load?name=<title>&url=<percent-encoded http(s) url>` (exactly one `url`,
+  percent-decoded once so `+` stays; `name` form-decoded), and returns `(url, title or None)`.
+  The title names the file (`filename_for_title`: the media extension of the chosen file name is
+  kept; `/\:*?"<>|` become `-`; Windows device names such as `CON` get a `_`) and the sound. The window's drag-and-drop passes the links on as given, so the
+  title is not lost.
 - `WebImporter.import_url()` downloads with `QNetworkAccessManager` into
   `effective_download_dir(settings)` (default `<XDG music dir>/soundboard`). Limits: 100 MB, a
   60 s inactivity timeout, a 10 min overall limit per download (`TOTAL_TIMEOUT_MS`, so a server
@@ -481,8 +487,10 @@ Processing order: **trim → reverse → pitch/speed → effect → normalize �
 - Redirects are followed manually: only http/https, and a redirect to `soundpad://…` is
   unwrapped. Content type and extension are checked before the file is accepted.
 - Downloads are written to `<name>.part` and renamed without overwriting (`name (2).ext`, …). Then
-  `library.add_sound(path, name=<stem>)` is called, and the window selects the new sound.
-- `install.sh` registers the app as the `x-scheme-handler/soundpad` handler. The browser starts
+  `library.add_sound(path, name=<title or stem>)` is called, and the window selects the new sound.
+- `install.sh` and the Linux packages' `.desktop` entry register the app as the
+  `x-scheme-handler/soundpad` and `x-scheme-handler/wavelink` handler. On Windows/macOS only
+  `soundpad://` is registered: `wavelink://` belongs to Elgato's Wave Link there. The browser starts
   `python3 -m soundboard <uri>`, which forwards it to the running instance.
 
 ## Import socket (`import_server.py`)

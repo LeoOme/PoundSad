@@ -1,8 +1,10 @@
-"""Import sounds from the web: ``soundpad://sound/url/<url>`` links and plain http(s) URLs.
+"""Import sounds from the web: ``soundpad://`` and ``wavelink://`` links and plain http(s) URLs.
 
 Sites such as uwupad.me offer an add button that ends in a
-``soundpad://sound/url/<http(s) url>`` link. The inner URL is downloaded into the download
-folder (``config.effective_download_dir``) and added to the library.
+``soundpad://sound/url/<http(s) url>`` link; myinstants.com has an "Add to Wave Link" button,
+``wavelink://sound/load?name=<title>&url=<http(s) url>``. The URL is downloaded into the download
+folder (``config.effective_download_dir``) and added to the library; a ``name`` gives the file
+and the sound their name (``BRUH.mp3`` instead of the site's ``movie_1.mp3``).
 
 Only http/https sources are ever fetched (also across redirects). Downloads are limited in size,
 time (inactivity and total duration) and concurrency, written to a ``.part`` file and renamed
@@ -16,7 +18,7 @@ import unicodedata
 from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
-from urllib.parse import unquote, unquote_to_bytes, urlsplit
+from urllib.parse import unquote, unquote_plus, unquote_to_bytes, urlsplit
 
 from PySide6.QtCore import QObject, QTimer, QUrl, Signal
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
@@ -51,7 +53,11 @@ _NON_MEDIA_TYPES = {"application/json", "application/xml", "application/xhtml+xm
                     "application/javascript", "application/pdf"}
 
 _SOUNDPAD_RE = re.compile(r"^soundpad:/*sound/url/(.*)$", re.IGNORECASE | re.DOTALL)
+_WAVELINK_RE = re.compile(r"^wavelink:", re.IGNORECASE)
 _HTTP_RE = re.compile(r"^https?://", re.IGNORECASE)
+_WIN_RESERVED = {"CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(1, 10)),
+                 *(f"LPT{i}" for i in range(1, 10))}
+_UNPORTABLE_RE = re.compile(r'[/\\:*?"<>|]')   # path separators + characters Windows refuses
 _CTRL_RE = re.compile(r"[\x00-\x1f\x7f]")
 _SHORT_EXT_RE = re.compile(r"\.[A-Za-z0-9]{1,5}$")
 _REDIRECT_CODES = (301, 302, 303, 307, 308)
@@ -108,6 +114,74 @@ def parse_soundpad_uri(uri) -> str | None:
             return None
         inner = decoded
     return _valid_http_url(inner)
+
+
+def parse_web_link(uri) -> tuple[str, str | None] | None:
+    """``(http(s) URL to download, suggested name or None)``, or None if ``uri`` is not acceptable.
+
+    Accepts everything :func:`parse_soundpad_uri` accepts, plus the "Add to Wave Link" links of
+    myinstants.com: ``wavelink://sound/load?name=<title>&url=<percent-encoded http(s) url>``
+    (scheme case-insensitive, query decoded once). ``url`` must appear exactly once.
+    """
+    if isinstance(uri, str) and _WAVELINK_RE.match(uri.strip()):
+        return _parse_wavelink(uri.strip())
+    url = parse_soundpad_uri(uri)
+    return (url, None) if url else None
+
+
+def _parse_wavelink(uri: str) -> tuple[str, str | None] | None:
+    if _CTRL_RE.search(uri):
+        return None
+    try:
+        parts = urlsplit(uri)
+    except ValueError:
+        return None
+    if parts.netloc.lower() != "sound" or parts.path.rstrip("/").lower() != "/load":
+        return None
+    fields = [f.partition("=") for f in parts.query.split("&") if f]
+    if len(fields) > 20:
+        return None
+    # url: percent-decoding only ("+" stays "+": a raw URL keeps it; an encoded one has %2B).
+    # name: form decoding ("+" is a space). A raw url= must not contain "&" (it ends the field).
+    urls = [unquote(v) for k, _, v in fields if unquote(k) == "url"]
+    if len(urls) != 1:
+        return None
+    url = _valid_http_url(urls[0].strip())
+    if url is None:
+        return None
+    names = [unquote_plus(v) for k, _, v in fields if unquote(k) == "name"]
+    return url, (clean_title(names[0]) if names else None)
+
+
+def clean_title(title: str | None) -> str | None:
+    """A name given by a link, as a sound name: no control or format characters (the
+    zero-width joiner of emoji sequences is kept), spaces collapsed, at most MAX_NAME_CHARS.
+    None if nothing (or only dots) is left."""
+    if not title:
+        return None
+    text = unicodedata.normalize("NFC", str(title))
+    out = []
+    for ch in text:
+        cat = unicodedata.category(ch)
+        if cat in ("Cc", "Zl", "Zp"):
+            out.append(" ")
+        elif cat != "Cf" or ch == "\u200d":
+            out.append(ch)
+    text = " ".join("".join(out).split())[:MAX_NAME_CHARS].strip()
+    return text if text.strip(".") else None
+
+
+def filename_for_title(title: str, filename: str) -> str:
+    """``filename`` (already chosen, with its media extension) renamed after ``title``:
+    ``("BRUH", "movie_1.mp3")`` -> ``"BRUH.mp3"``. Characters that are not portable in file
+    names become ``-``; a title ending in the same extension does not get it twice.
+    Falls back to ``filename`` if nothing usable is left of the title."""
+    ext = os.path.splitext(filename)[1]
+    stem = _UNPORTABLE_RE.sub("-", title)
+    if ext and stem.lower().endswith(ext.lower()):
+        stem = stem[:-len(ext)]
+    stem = _truncate(sanitize_filename(stem), MAX_NAME_CHARS - len(ext))
+    return (stem + ext) if stem else filename
 
 
 # --- file names -------------------------------------------------------------------
@@ -179,6 +253,8 @@ def sanitize_filename(name: str | None) -> str:
     if not _SHORT_EXT_RE.fullmatch(ext or ""):
         stem, ext = name, ""
     stem = _truncate(stem, MAX_NAME_CHARS - len(ext))
+    if stem.split(".", 1)[0].rstrip().upper() in _WIN_RESERVED:
+        stem += "_"                       # CON.mp3 is a device on Windows
     return (stem + ext) if stem else ""
 
 
@@ -253,6 +329,7 @@ def _fmt_limit(n: int) -> str:
 class _Job:
     origin: QUrl
     display: str
+    title: str | None = None   # name given by the link (wavelink ``name=``): file + sound name
     url: QUrl = None
     ua: int = 0
     hops: int = 0
@@ -290,21 +367,23 @@ class WebImporter(QObject):
 
     # --- public API
     def import_url(self, url: str) -> bool:
-        """Queue a ``soundpad://`` or http(s) URL. Returns False (and emits ``failed``) if the
-        link is not acceptable."""
-        target = parse_soundpad_uri(url)
-        if target is None:
-            shown = (url or "").strip()
+        """Queue a ``soundpad://``, ``wavelink://`` or http(s) URL. Returns False (and emits
+        ``failed``) if the link is not acceptable."""
+        parsed = parse_web_link(url)
+        if parsed is None:
+            shown = url.strip() if isinstance(url, str) else ""
             shown = shown if len(shown) <= 80 else shown[:77] + "…"
             self.failed.emit(tr("Invalid or unsupported link: {link}\n"
-                                "Only soundpad:// links and http(s) links to audio files are accepted.",
+                                "Only soundpad:// and wavelink:// links and http(s) links to audio "
+                                "files are accepted.",
                                 link=shown or tr("(empty)")))
             return False
+        target, title = parsed
         origin = QUrl(target, QUrl.ParsingMode.TolerantMode)
         if not origin.isValid() or origin.scheme().lower() not in ("http", "https"):
             self.failed.emit(tr("Invalid or unsupported link."))
             return False
-        job = _Job(origin=origin, display=_display_from_url(origin))
+        job = _Job(origin=origin, display=title or _display_from_url(origin), title=title)
         self.started.emit(job.display)
         self._queue.append(job)
         self._pump()
@@ -429,6 +508,8 @@ class WebImporter(QObject):
                 self._finish(job, tr("«{name}»: unsupported format. The link must point to an "
                                      "audio or video file.", name=job.display))
             return False
+        if job.title:
+            filename = filename_for_title(job.title, filename)
         directory = config.effective_download_dir(self.library.settings)
         try:
             directory.mkdir(parents=True, exist_ok=True)
@@ -599,7 +680,7 @@ class WebImporter(QObject):
             self.failed.emit(tr("Couldn't save the file: {error}", error=exc.strerror or exc))
             QTimer.singleShot(0, self._pump)
             return
-        name = final.stem
+        name = job.title or final.stem
         try:
             sound = self.library.add_sound(str(final), name=name)
         except (ValueError, OSError) as exc:

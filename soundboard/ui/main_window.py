@@ -860,26 +860,28 @@ class MainWindow(QMainWindow):
             self.show_message("\n".join(msgs), level)
 
     def _web_urls(self, md) -> list[str]:
-        """http(s) links dragged from a browser: non-local text/uri-list entries, or text/plain
-        holding a single http(s) URL."""
+        """Links dragged from a browser (http(s), soundpad://, wavelink://): non-local
+        text/uri-list entries, or text/plain holding a single link. The links are returned as
+        given (a wavelink:// one carries the sound's name), one per download URL."""
         if self._web_importer is None:
             return []
-        from ..web_import import parse_soundpad_uri
-        urls: list[str] = []
+        from ..web_import import parse_web_link
+        links: dict[str, tuple[str, bool]] = {}   # download URL -> (link, has a title)
+
+        def add(link: str) -> None:
+            parsed = parse_web_link(link)
+            if parsed and (parsed[0] not in links or (parsed[1] and not links[parsed[0]][1])):
+                links[parsed[0]] = (link, bool(parsed[1]))   # a link with a title wins
+
         if md.hasUrls():
             for u in md.urls():
-                if u.isLocalFile():
-                    continue
-                s = parse_soundpad_uri(bytes(u.toEncoded()).decode("ascii", errors="replace"))
-                if s and s not in urls:
-                    urls.append(s)
-        if not urls and md.hasText():
+                if not u.isLocalFile():
+                    add(bytes(u.toEncoded()).decode("ascii", errors="replace"))
+        if not links and md.hasText():
             text = md.text().strip()
             if text and len(text.split()) == 1:
-                s = parse_soundpad_uri(text)
-                if s:
-                    urls.append(s)
-        return urls
+                add(text)
+        return [link for link, _ in links.values()]
 
     @staticmethod
     def _accept_copy(e) -> None:

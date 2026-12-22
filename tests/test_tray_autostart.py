@@ -95,9 +95,11 @@ check("autostart: refresh does not create it", autostart.refresh() is False and 
 # tools, so nothing touches the user's real menu, mime handlers or KDE cache.
 stub = os.path.join(TMP, "stubbin")
 os.makedirs(stub)
+mime_log = os.path.join(TMP, "xdg-mime.log")
 for tool in ("update-desktop-database", "xdg-mime", "kbuildsycoca6"):
     with open(os.path.join(stub, tool), "w") as fh:
-        fh.write("#!/bin/sh\nexit 0\n")
+        log = f'echo "$*" >> "{mime_log}"\n' if tool == "xdg-mime" else ""
+        fh.write(f"#!/bin/sh\n{log}exit 0\n")
     os.chmod(os.path.join(stub, tool), 0o755)
 fake_home = os.path.join(TMP, "home")
 os.makedirs(fake_home)
@@ -112,6 +114,12 @@ r = subprocess.run(["bash", os.path.join(PROJECT, "install.sh")], env=inst_env, 
                    text=True, timeout=60)
 check("install.sh: runs", r.returncode == 0, (r.stdout + r.stderr)[-400:])
 check("install.sh: does not enable autostart", not os.path.exists(inst_auto))
+check("install.sh: registers soundpad:// and wavelink:// links",
+      "default soundboard.desktop x-scheme-handler/soundpad x-scheme-handler/wavelink"
+      in open(mime_log).read().splitlines()
+      and "MimeType=x-scheme-handler/soundpad;x-scheme-handler/wavelink;"
+      in open(os.path.join(fake_home, "share", "applications", "soundboard.desktop")).read().splitlines(),
+      open(mime_log).read()[-300:])
 os.makedirs(os.path.dirname(inst_auto))
 with open(inst_auto, "w") as fh:
     fh.write("[Desktop Entry]\nType=Application\nName=Soundboard\nExec=python3 -m soundboard --minimized\n"

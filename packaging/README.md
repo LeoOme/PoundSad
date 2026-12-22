@@ -37,9 +37,10 @@ The package manager installs the dependencies from the distribution's repositori
 
 After installing:
 - PoundSad appears in the application menu.
-- `soundpad://` links (the add buttons on uwupad.me) open it. If another app already handles
-  `soundpad://`, pick PoundSad as the default with
-  `xdg-mime default soundboard.desktop x-scheme-handler/soundpad`.
+- `soundpad://` links (the add buttons on uwupad.me) and `wavelink://` links (the
+  "Add to Wave Link" button on myinstants.com) open it. If another app already handles them,
+  pick PoundSad as the default with
+  `xdg-mime default soundboard.desktop x-scheme-handler/soundpad x-scheme-handler/wavelink`.
 - From a terminal, `poundsad` starts the app, and `poundsad-import FILE…` hands files to a
   running PoundSad (see [IMPORT_PROTOCOL.md](../docs/IMPORT_PROTOCOL.md)).
 

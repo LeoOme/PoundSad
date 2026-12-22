@@ -39,7 +39,7 @@ PoundSad is a PySide6 desktop app for PipeWire. Your friends on Discord hear the
 - **Global shortcuts** through KDE's KGlobalAccel: play and stop per sound, *Stop all* and *Pause/Resume*. They work while a game or another window has focus. Keys already used by KDE or another app are refused, never stolen.
 - **Non-destructive audio editor:** waveform with zoom, trim handles, fade in/out, gain, normalize, a preview that plays only in your headphones (never into the mic), and export to mp3 / ogg / opus / wav / flac / m4a. The original file is never modified.
 - **Effects in the editor:** pitch (±12 semitones, same speed), speed (0.5×–2×, same pitch), reverse, and one effect with an intensity: echo, telephone, bass boost, robot or distortion.
-- **Web import:** the add buttons on sites like [uwupad.me](https://uwupad.me) open `soundpad://` links, which PoundSad handles. You can also drag a link to an audio file from your browser into the window. Downloads go to a folder you choose.
+- **Web import:** the add buttons on sites like [uwupad.me](https://uwupad.me) open `soundpad://` links, and the *Add to Wave Link* button on [myinstants.com](https://www.myinstants.com) opens a `wavelink://` link. PoundSad handles both. You can also drag a link to an audio file from your browser into the window. Downloads go to a folder you choose.
 - **Import from other apps:** programs such as the [Nagare](https://github.com/ilkebabbaro/nagare) browser extension can send their downloads straight into PoundSad through a local socket. See [Receiving files from other apps](#en-import-api).
 - **Tray icon**, close to tray, and optional start at login (minimized to the tray).
 - **Single instance:** opening a link or launching the app again brings the running window forward.
@@ -92,7 +92,7 @@ What is different from Linux:
 
 - **Microphone.** Windows and macOS don't let an app add audio to another app's microphone, and only a driver can create a new microphone. So PoundSad plays the "mic copy" of the sounds into a **virtual audio cable** you install yourself, for free: [VB-CABLE](https://vb-audio.com/Cable/) on Windows, [BlackHole](https://existential.audio/blackhole/) on macOS (Voicemeeter and Loopback work too). PoundSad finds the cable by itself. In Discord, choose the cable's recording side (`CABLE Output`, `BlackHole 2ch`) as the microphone, and in PoundSad choose your real microphone under **Your voice**: it is mixed into the cable, so the others hear you and the sounds together. Without a cable, everything else works. OBS needs no cable: add PoundSad with *Application Audio Capture*.
 - **Global shortcuts** use the system API (`RegisterHotKey` on Windows, Carbon hot keys on macOS). No KDE is needed. A key that another app already holds is reported in the shortcut's status.
-- **Start at login** is a `Run` registry entry (Windows) or a LaunchAgent (macOS). `soundpad://` links work after installation (on Windows the installer registers them).
+- **Start at login** is a `Run` registry entry (Windows) or a LaunchAgent (macOS). `soundpad://` links work after installation (on Windows the installer registers them). `wavelink://` links are not registered there, because they belong to Elgato's Wave Link app: drag the *Add to Wave Link* button into the window instead.
 - **Editor.** Pitch and speed use ffmpeg's `asetrate`+`atempo` instead of rubberband (the bundled ffmpeg builds don't include it): it works, with a little less quality.
 - The installers are not signed yet. Windows SmartScreen asks for confirmation (*More info → Run anyway*). On macOS, the first time: on macOS 15 and later, open the app, then go to *System Settings → Privacy & Security* and click *Open Anyway*; on macOS 14, right-click the app and choose *Open*.
 
@@ -131,7 +131,7 @@ Some distributions block `pip install --user` (Debian/Ubuntu: "externally-manage
 ```sh
 git clone https://github.com/LeoOme/PoundSad.git
 cd PoundSad
-./install.sh        # optional: menu entry + soundpad:// link handler
+./install.sh        # optional: menu entry + soundpad:// and wavelink:// link handler
 python3 -m soundboard
 ```
 
@@ -140,12 +140,12 @@ The Python package is called `soundboard`. Run it from the cloned folder.
 `install.sh` needs no root. It:
 
 - adds the app to your application menu (`~/.local/share/applications/soundboard.desktop`, icon in `~/.local/share/icons`);
-- registers PoundSad as the handler for `soundpad://` links (`xdg-mime`);
+- registers PoundSad as the handler for `soundpad://` and `wavelink://` links (`xdg-mime`);
 - if start at login is already enabled, rewrites that entry so it points at the current folder.
 
 Set `PYTHON=/path/to/python` to use a specific interpreter (venv, pyenv) for the menu entry. `install.sh` warns if the interpreter cannot import PySide6. Start at login uses the interpreter the app is running with.
 
-If you move the folder, run `./install.sh` again. To uninstall, delete those two files and the `x-scheme-handler/soundpad` line in `~/.config/mimeapps.list`. Your sounds and settings live in `~/.config/soundboard/`.
+If you move the folder, run `./install.sh` again. To uninstall, delete those two files and the `x-scheme-handler/soundpad` and `x-scheme-handler/wavelink` lines in `~/.config/mimeapps.list`. Your sounds and settings live in `~/.config/soundboard/`.
 
 There is no pip package yet: `pyproject.toml` only holds metadata.
 
@@ -192,7 +192,7 @@ Choose **Edit audio…** in the detail panel or the right-click menu.
 
 #### Importing from the web
 
-Run `./install.sh` once. On a site like [uwupad.me](https://uwupad.me), click the button that adds a sound (it opens a `soundpad://` link). Your browser asks whether to open the link with PoundSad. The sound is downloaded, added and selected. You can also drag a link to an audio file from the browser into the window.
+Run `./install.sh` once. On a site like [uwupad.me](https://uwupad.me), click the button that adds a sound (it opens a `soundpad://` link). On [myinstants.com](https://www.myinstants.com), open a sound's page and click *Add to Wave Link* (it opens a `wavelink://` link): the sound gets the name shown on the page. Your browser asks whether to open the link with PoundSad. The sound is downloaded, added and selected. You can also drag a link to an audio file, or the *Add to Wave Link* button, from the browser into the window.
 
 Downloads go to `~/Music/soundboard` by default (your XDG music folder). You can change this in Settings → Downloads. Only http/https URLs are downloaded, up to 100 MB and 10 minutes per download, without overwriting existing files.
 
@@ -301,7 +301,7 @@ soundboard/            the application package (python3 -m soundboard)
   audio_engine.py      decoding, PCM cache, voices, preview, export
   pipewire_router.py   internal sink + links into recording apps
   hotkeys.py           KDE KGlobalAccel integration
-  web_import.py        soundpad:// and http(s) downloads
+  web_import.py        soundpad://, wavelink:// and http(s) downloads
   import_server.py     local socket that receives files from other apps
   import_client.py     client of that socket (standard library only)
   waveform.py          waveform peaks for the editor
@@ -313,7 +313,7 @@ packaging/             .deb / .rpm / Arch packages (podman builds and tests)
 tools/                 make_screenshots.py
 data/                  app icon
 docs/                  architecture notes, screenshots
-install.sh             menu entry + soundpad:// handler
+install.sh             menu entry + soundpad:// and wavelink:// handler
 ```
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for how the pieces fit together.
@@ -342,7 +342,7 @@ Issues and pull requests are welcome. Please keep the dependencies to the standa
 
 ### Disclaimer
 
-PoundSad is an independent project. It is not affiliated with or endorsed by any product or site mentioned here. `soundpad://` links are supported only for compatibility with sites that offer them.
+PoundSad is an independent project. It is not affiliated with or endorsed by any product or site mentioned here. `soundpad://` and `wavelink://` links are supported only for compatibility with sites that offer them.
 
 [↑ Back to top](#top)
 
@@ -379,7 +379,7 @@ Le schermate sono [in cima alla pagina](#top) e nella [sezione inglese](#english
 - **Scorciatoie globali** tramite KGlobalAccel di KDE: riproduci e ferma per ogni suono, più *Ferma tutto* e *Pausa/Riprendi*. Funzionano anche mentre un gioco o un'altra finestra è in primo piano. I tasti già usati da KDE o da altre app vengono rifiutati, mai rubati.
 - **Editor audio non distruttivo:** forma d'onda con zoom, maniglie di taglio, dissolvenza in entrata e in uscita, amplificazione, normalizzazione, anteprima solo in cuffia (mai nel microfono) ed esportazione in mp3 / ogg / opus / wav / flac / m4a. Il file originale non viene mai modificato.
 - **Effetti nell'editor:** tono (±12 semitoni, stessa velocità), velocità (da 0,5× a 2×, stesso tono), inversione e un effetto con la sua intensità: eco, telefono, bassi potenziati, robot o distorsione.
-- **Importazione dal web:** i pulsanti per aggiungere i suoni di siti come [uwupad.me](https://uwupad.me) aprono link `soundpad://`, che PoundSad gestisce. Puoi anche trascinare nella finestra un link a un file audio dal browser. I download finiscono in una cartella a tua scelta.
+- **Importazione dal web:** i pulsanti per aggiungere i suoni di siti come [uwupad.me](https://uwupad.me) aprono link `soundpad://`, e il pulsante *Add to Wave Link* di [myinstants.com](https://www.myinstants.com) apre un link `wavelink://`. PoundSad li gestisce entrambi. Puoi anche trascinare nella finestra un link a un file audio dal browser. I download finiscono in una cartella a tua scelta.
 - **Importazione da altre app:** programmi come l'estensione per browser [Nagare](https://github.com/ilkebabbaro/nagare) possono mandare i loro download direttamente a PoundSad tramite un socket locale. Vedi [Ricevere file da altre app](#it-import-api).
 - **Icona nell'area di notifica**, chiusura nell'area di notifica e avvio all'accesso facoltativo (ridotto a icona).
 - **Istanza singola:** aprendo un link o rilanciando l'app, la finestra già aperta torna in primo piano.
@@ -432,7 +432,7 @@ Cosa cambia rispetto a Linux:
 
 - **Microfono.** Windows e macOS non permettono a un'app di aggiungere audio al microfono di un'altra app, e solo un driver può creare un nuovo microfono. Per questo PoundSad riproduce la "copia per il microfono" dei suoni in un **cavo audio virtuale** che installi tu, gratis: [VB-CABLE](https://vb-audio.com/Cable/) su Windows, [BlackHole](https://existential.audio/blackhole/) su macOS (funzionano anche Voicemeeter e Loopback). PoundSad trova il cavo da solo. In Discord scegli come microfono il lato di registrazione del cavo (`CABLE Output`, `BlackHole 2ch`) e in PoundSad scegli il tuo microfono vero in **La tua voce**: viene mescolato nel cavo, così gli altri sentono te e i suoni insieme. Senza cavo tutto il resto funziona. Per OBS il cavo non serve: aggiungi PoundSad con *Cattura audio applicazione*.
 - Le **scorciatoie globali** usano le funzioni del sistema (`RegisterHotKey` su Windows, gli hot key Carbon su macOS). KDE non serve. Se un tasto è già preso da un'altra app, lo stato della scorciatoia lo segnala.
-- L'**avvio all'accesso** è una voce `Run` nel registro (Windows) o un LaunchAgent (macOS). I link `soundpad://` funzionano dopo l'installazione (su Windows li registra l'installer).
+- L'**avvio all'accesso** è una voce `Run` nel registro (Windows) o un LaunchAgent (macOS). I link `soundpad://` funzionano dopo l'installazione (su Windows li registra l'installer). I link `wavelink://` lì non vengono registrati, perché appartengono all'app Wave Link di Elgato: trascina invece nella finestra il pulsante *Add to Wave Link*.
 - **Editor.** Tono e velocità usano `asetrate`+`atempo` di ffmpeg invece di rubberband (le build di ffmpeg incluse non lo hanno): funzionano, con una qualità un po' più bassa.
 - Gli installer non sono ancora firmati. Windows SmartScreen chiede conferma (*Ulteriori informazioni → Esegui comunque*). Su macOS, la prima volta: da macOS 15 in poi, apri l'app, poi vai in *Impostazioni di Sistema → Privacy e sicurezza* e fai clic su *Apri comunque*; su macOS 14, fai clic destro sull'app e scegli *Apri*.
 
@@ -471,7 +471,7 @@ Alcune distribuzioni bloccano `pip install --user` (Debian/Ubuntu: "externally-m
 ```sh
 git clone https://github.com/LeoOme/PoundSad.git
 cd PoundSad
-./install.sh        # facoltativo: voce di menu + gestore dei link soundpad://
+./install.sh        # facoltativo: voce di menu + gestore dei link soundpad:// e wavelink://
 python3 -m soundboard
 ```
 
@@ -480,12 +480,12 @@ Il pacchetto Python si chiama `soundboard`. Avvialo dalla cartella clonata.
 `install.sh` non richiede i permessi di root. Lo script:
 
 - aggiunge l'app al menu delle applicazioni (`~/.local/share/applications/soundboard.desktop`, icona in `~/.local/share/icons`);
-- registra PoundSad come gestore dei link `soundpad://` (`xdg-mime`);
+- registra PoundSad come gestore dei link `soundpad://` e `wavelink://` (`xdg-mime`);
 - se l'avvio all'accesso è già attivo, riscrive quella voce perché punti alla cartella attuale.
 
 Imposta `PYTHON=/percorso/di/python` per usare un interprete specifico (venv, pyenv) nella voce di menu. `install.sh` avvisa se l'interprete non riesce a importare PySide6. L'avvio all'accesso usa l'interprete con cui gira l'app.
 
-Se sposti la cartella, rilancia `./install.sh`. Per disinstallare, elimina quei due file e la riga `x-scheme-handler/soundpad` in `~/.config/mimeapps.list`. I suoni e le impostazioni sono in `~/.config/soundboard/`.
+Se sposti la cartella, rilancia `./install.sh`. Per disinstallare, elimina quei due file e le righe `x-scheme-handler/soundpad` e `x-scheme-handler/wavelink` in `~/.config/mimeapps.list`. I suoni e le impostazioni sono in `~/.config/soundboard/`.
 
 Non c'è ancora un pacchetto pip: `pyproject.toml` contiene solo i metadati.
 
@@ -532,7 +532,7 @@ Scegli **Modifica audio…** nel pannello dei dettagli o nel menu del clic destr
 
 #### Importare dal web
 
-Lancia `./install.sh` una volta. Su un sito come [uwupad.me](https://uwupad.me) clicca il pulsante che aggiunge un suono (apre un link `soundpad://`). Il browser chiede se aprire il link con PoundSad. Il suono viene scaricato, aggiunto e selezionato. Puoi anche trascinare nella finestra un link a un file audio dal browser.
+Lancia `./install.sh` una volta. Su un sito come [uwupad.me](https://uwupad.me) clicca il pulsante che aggiunge un suono (apre un link `soundpad://`). Su [myinstants.com](https://www.myinstants.com) apri la pagina di un suono e clicca *Add to Wave Link* (apre un link `wavelink://`): il suono prende il nome mostrato nella pagina. Il browser chiede se aprire il link con PoundSad. Il suono viene scaricato, aggiunto e selezionato. Puoi anche trascinare nella finestra dal browser un link a un file audio, o il pulsante *Add to Wave Link*.
 
 I download finiscono in `~/Musica/soundboard` (la cartella Musica XDG). Puoi cambiarla in Impostazioni → Download. Vengono scaricati solo URL http/https, fino a 100 MB e 10 minuti per download, senza sovrascrivere i file esistenti.
 
@@ -641,7 +641,7 @@ soundboard/            il pacchetto dell'app (python3 -m soundboard)
   audio_engine.py      decodifica, cache PCM, voci, anteprima, esportazione
   pipewire_router.py   sink interno + collegamenti alle app che registrano
   hotkeys.py           integrazione con KGlobalAccel di KDE
-  web_import.py        download soundpad:// e http(s)
+  web_import.py        download soundpad://, wavelink:// e http(s)
   import_server.py     socket locale che riceve file da altre app
   import_client.py     client di quel socket (solo libreria standard)
   waveform.py          picchi della forma d'onda per l'editor
@@ -653,7 +653,7 @@ packaging/             pacchetti .deb / .rpm / Arch (build e test con podman)
 tools/                 make_screenshots.py
 data/                  icona dell'app
 docs/                  note sull'architettura, schermate
-install.sh             voce di menu + gestore soundpad://
+install.sh             voce di menu + gestore soundpad:// e wavelink://
 ```
 
 Vedi [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) (in inglese) per capire come si collegano i pezzi.
@@ -682,6 +682,6 @@ Segnalazioni e pull request sono benvenute. Per favore limita le dipendenze alla
 
 ### Avvertenze
 
-PoundSad è un progetto indipendente. Non è affiliato né approvato da alcun prodotto o sito citato qui. I link `soundpad://` sono supportati solo per compatibilità con i siti che li offrono.
+PoundSad è un progetto indipendente. Non è affiliato né approvato da alcun prodotto o sito citato qui. I link `soundpad://` e `wavelink://` sono supportati solo per compatibilità con i siti che li offrono.
 
 [↑ Torna su](#top)

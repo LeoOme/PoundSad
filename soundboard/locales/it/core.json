@@ -40,7 +40,7 @@
   "Invalid field «{field}»": "Campo «{field}» non valido",
   "Invalid gain: {value}": "Amplificazione non valida: {value}",
   "Invalid or unsupported link.": "Link non valido o non supportato.",
-  "Invalid or unsupported link: {link}\nOnly soundpad:// links and http(s) links to audio files are accepted.": "Link non valido o non supportato: {link}\nSono accettati solo link soundpad:// e http(s) a file audio.",
+  "Invalid or unsupported link: {link}\nOnly soundpad:// and wavelink:// links and http(s) links to audio files are accepted.": "Link non valido o non supportato: {link}\nSono accettati solo link soundpad://, wavelink:// e http(s) a file audio.",
   "Invalid path": "Percorso non valido",
   "Invalid play mode: {value} (allowed: None, {allowed})": "Modalità di riproduzione non valida: {value} (ammesse: None, {allowed})",
   "Invalid shortcut": "Scorciatoia non valida",

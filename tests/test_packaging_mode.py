@@ -69,8 +69,8 @@ check("launcher: system python3 with -s -P, bundled PySide6 on PYTHONPATH, POUND
 text = open(os.path.join(pkg, "common", "poundsad-import")).read()
 check("poundsad-import runs the stdlib client", "-m soundboard.import_client" in text)
 desk = os.path.join(pkg, "common", "soundboard.desktop")
-check("menu entry: Exec=poundsad %u, soundpad:// handler",
-      "Exec=poundsad %u" in open(desk).read() and "x-scheme-handler/soundpad;" in open(desk).read())
+check("menu entry: Exec=poundsad %u, soundpad:// + wavelink:// handlers",
+      "Exec=poundsad %u" in open(desk).read() and "x-scheme-handler/soundpad;x-scheme-handler/wavelink;" in open(desk).read())
 if shutil.which("desktop-file-validate"):
     v = subprocess.run(["desktop-file-validate", desk], capture_output=True, text=True)
     check("menu entry validates", v.returncode == 0 and not (v.stdout + v.stderr).strip(), v.stdout + v.stderr)
