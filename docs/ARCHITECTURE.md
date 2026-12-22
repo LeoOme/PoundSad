@@ -46,6 +46,7 @@ soundboard/
     widgets.py         toggle switch, segmented control, status label, icon buttons, ...
     sound_views.py     SoundModel, filter proxy, grid/list delegates and views
     panels.py          OutputController, detail panel, Settings page
+    timeline.py        playback position of the selected sound, click/drag to seek
     hotkey_edit.py     key-combination capture widget, keycaps, HotkeyBridge
     dialogs.py         file pickers, confirmations, "Edit sound" dialog
     editor.py          AudioEditorDialog (waveform, trim, fades, gain, normalize)
@@ -176,6 +177,12 @@ Environment variables for tests:
   resume. The editor preview is not paused. With nothing playing or paused, `toggle_pause()`
   replays the last sound triggered in this session. `paused_ids()` (sounds whose every voice is
   paused) and `pause_state_changed` let the board draw a pause mark on paused tiles.
+- Timeline: `playback_position(id)` gives (position, length) of the sound's newest voice, from a
+  clock kept in the GUI thread (`_VoiceClock`; the sinks live in other threads). `seek(id, ms)`
+  replaces that voice with a new one starting at the offset, so monitor and mic jump together and
+  no old queued audio is heard; there is no `playing_changed`. A paused voice stays paused: its
+  new sinks are started by `resume_all()`. `ui/timeline.py` polls the position every 50 ms, only
+  while the selected sound plays and the window is visible, and seeks when the mouse is released.
 - Volume: `sound.volume × output volume`, mapped through Qt's cubic volume curve, the same
   perceptual curve PipeWire and the Plasma volume applet use.
 - The *mic copy* of a voice is played only into the internal sink (`soundboard_inject`), and only

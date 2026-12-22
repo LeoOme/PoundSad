@@ -13,6 +13,10 @@ and versions follow [Semantic Versioning](https://semver.org/).
   plays normally; the editor preview is not paused. Paused sounds show a pause mark on their
   tile. When nothing is playing, the same button, tray entry and shortcut play the last sound
   again.
+- **Timeline.** A slim bar above the board shows where the selected sound is; click or drag it to
+  move back and forth, on the microphone too. Only the selected sound moves, whatever else is
+  playing; it also works while the sound is paused or looping. The bar is off while the selected
+  sound isn't playing.
 - **myinstants.com import.** The *Add to Wave Link* button on a myinstants.com sound page opens a
   `wavelink://` link, which PoundSad now handles like the `soundpad://` links: the sound is
   downloaded and added under the name shown on the page. On Linux, `install.sh` and the packages

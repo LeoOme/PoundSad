@@ -335,13 +335,14 @@ class VolumeSlider(QSlider):
             self.setMaximumWidth(max_width)
         self.setCursor(Qt.PointingHandCursor)
 
+    def _jump_to(self, x: float) -> None:
+        handle = 14
+        span = max(1, self.width() - handle)
+        self.setValue(round((x - handle / 2) / span * self.maximum()))      # clamped by Qt
+
     def mousePressEvent(self, e):
         if e.button() == Qt.LeftButton:
-            handle = 14
-            x = e.position().x()
-            span = max(1, self.width() - handle)
-            val = round((x - handle / 2) / span * 100)
-            self.setValue(max(0, min(100, val)))
+            self._jump_to(e.position().x())
             self.setSliderDown(True)
             e.accept()
             return
@@ -349,10 +350,7 @@ class VolumeSlider(QSlider):
 
     def mouseMoveEvent(self, e):
         if self.isSliderDown():
-            handle = 14
-            span = max(1, self.width() - handle)
-            val = round((e.position().x() - handle / 2) / span * 100)
-            self.setValue(max(0, min(100, val)))
+            self._jump_to(e.position().x())
             e.accept()
             return
         super().mouseMoveEvent(e)

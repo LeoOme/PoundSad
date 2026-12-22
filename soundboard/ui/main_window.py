@@ -38,6 +38,7 @@ from .panels import (
     same_policy_options,
 )
 from .sound_views import SoundFilterProxy, SoundModel, SoundView
+from .timeline import PlaybackTimeline
 from .widgets import (
     DropButton,
     IconToolButton,
@@ -489,6 +490,8 @@ class MainWindow(QMainWindow):
         ab.addWidget(self.list_btn)
         ab.addWidget(self.panel_btn)
         cl.addLayout(top)
+        self.timeline = PlaybackTimeline(library, engine)
+        cl.addWidget(self.timeline)
         self.content.installEventFilter(self)
 
         self.views = QStackedWidget()
@@ -550,6 +553,7 @@ class MainWindow(QMainWindow):
         engine.error.connect(self._on_engine_error)
         router.error.connect(lambda msg: self.show_message(msg, "error"))
         library.sounds_changed.connect(self._update_center)
+        self.model.dataChanged.connect(self.timeline.sync)      # a duration became known
         library.settings_changed.connect(self._sync_view_mode)
         self.proxy.modelReset.connect(self._update_center)
         self.proxy.rowsInserted.connect(self._update_center)
@@ -669,7 +673,7 @@ class MainWindow(QMainWindow):
             return
         self._selected_id = sound_id
         self.current_view().select_sound(sound_id)
-        self.detail.set_sound(sound_id)
+        self._set_selected(sound_id)
         if not self.detail.isVisible():
             self._panel_pref[self._regime()] = True
             self._update_panel_visibility()
@@ -693,6 +697,7 @@ class MainWindow(QMainWindow):
 
     def _update_center(self, *_args) -> None:
         total = self.model.sound_count()
+        self.timeline.setVisible(total > 0)
         if total == 0:
             self.search.setPlaceholderText(tr("Search sounds…"))
         elif total == 1:
@@ -716,8 +721,7 @@ class MainWindow(QMainWindow):
             self.views.setCurrentWidget(view)
             view.set_animating(self.model.any_animating())
         if self._selected_id and self.library.get(self._selected_id) is None:
-            self._selected_id = None
-            self.detail.set_sound(None)
+            self._set_selected(None)
 
     def _on_search(self, text: str) -> None:
         self.proxy.set_query(text)
@@ -728,16 +732,19 @@ class MainWindow(QMainWindow):
         self.search.setFocus(Qt.ShortcutFocusReason)
         self.search.selectAll()
 
+    def _set_selected(self, sound_id: str | None) -> None:
+        self._selected_id = sound_id
+        self.detail.set_sound(sound_id)
+        self.timeline.set_sound(sound_id)
+
     def _on_current(self, view: SoundView, current) -> None:
         sid = view.sound_id_at(current)
         if sid:
-            self._selected_id = sid
-            self.detail.set_sound(sid)
+            self._set_selected(sid)
 
     # --- playback
     def trigger(self, sound_id: str) -> None:
-        self._selected_id = sound_id
-        self.detail.set_sound(sound_id)
+        self._set_selected(sound_id)
         self.engine.trigger(sound_id)
 
     def stop_all(self) -> None:
@@ -803,7 +810,7 @@ class MainWindow(QMainWindow):
         self._selected_id = sound_id
         self._update_center()
         self.current_view().select_sound(sound_id)
-        self.detail.set_sound(sound_id)
+        self._set_selected(sound_id)
 
     def set_web_importer(self, importer) -> None:
         """Object with ``import_url(url)``: http(s) links dropped on the window are passed to it."""
@@ -947,8 +954,7 @@ class MainWindow(QMainWindow):
         if s is None:
             menu.deleteLater()
             return
-        self._selected_id = sound_id
-        self.detail.set_sound(sound_id)
+        self._set_selected(sound_id)
         playing = self.engine.is_playing(sound_id)
         a = menu.addAction(symbol_icon("stop" if playing else "play", theme.TEXT_DIM),
                            tr("Stop") if playing else tr("Play"))

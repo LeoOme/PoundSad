@@ -162,6 +162,7 @@ There is no pip package yet: `pyproject.toml` only holds metadata.
 - **Double-click** a sound (or press Enter) to play it. In list view, each row also has a play button.
 - **Stop all:** the button in the toolbar, or Esc.
 - **Pause/Resume:** the button in the toolbar (or the tray menu) pauses the sounds that are playing where they are, and resumes them from there. A sound started while others are paused plays normally, and paused sounds show a pause mark. When nothing is playing, the same button (and its shortcut) plays the last sound again.
+- **Timeline:** the bar above the sounds shows where the selected sound is. Click or drag it to move back and forth (also in what the others hear); the jump happens when you release the mouse. If several sounds are playing, only the selected one moves.
 - **Icon:** click the icon in the detail panel, or drop an image onto a sound. Without an image, a letter tile is drawn.
 - **Reorder:** drag sounds within the board. **Search** (Ctrl+F) filters as you type.
 - Right-click a sound for more actions (edit, change icon, delete, …).
@@ -502,6 +503,7 @@ Non c'è ancora un pacchetto pip: `pyproject.toml` contiene solo i metadati.
 - **Doppio clic** su un suono (o Invio) per riprodurlo. Nella vista a elenco ogni riga ha anche un pulsante di riproduzione.
 - **Ferma tutto:** il pulsante nella barra in alto, oppure Esc.
 - **Pausa/Riprendi:** il pulsante nella barra in alto (o il menu del tray) mette in pausa i suoni in riproduzione nel punto in cui sono, e li riprende da lì. Un suono avviato mentre gli altri sono in pausa suona normalmente, e i suoni in pausa mostrano il simbolo di pausa. Quando non suona niente, lo stesso pulsante (e la sua scorciatoia) fa ripartire l'ultimo suono.
+- **Timeline:** la barra sopra i suoni mostra a che punto è il suono selezionato. Cliccala o trascinala per andare avanti e indietro (anche in quello che sentono gli altri); il salto avviene quando rilasci il mouse. Se suonano più suoni insieme, si sposta solo quello selezionato.
 - **Icona:** clicca l'icona nel pannello dei dettagli, oppure trascina un'immagine su un suono. Senza immagine viene disegnato un riquadro con l'iniziale.
 - **Riordinare:** trascina i suoni nella griglia. La **ricerca** (Ctrl+F) filtra mentre scrivi.
 - Clic destro su un suono per altre azioni (modifica, cambia icona, elimina, …).

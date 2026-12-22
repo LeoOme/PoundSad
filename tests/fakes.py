@@ -21,6 +21,7 @@ class FakeEngine(QObject):
         self.calls: list[tuple[str, str | None]] = []
         self._playing: set[str] = set()
         self.durations: dict[str, int] = {}
+        self.positions: dict[str, int] = {}     # playback_position of the playing sounds
         self._paused = False
         self._last = None
 
@@ -79,6 +80,15 @@ class FakeEngine(QObject):
 
     def duration_ms(self, sid):
         return self.durations.get(sid)
+
+    def playback_position(self, sid):
+        if sid not in self._playing:
+            return None
+        return self.positions.get(sid, 0), self.durations.get(sid, 1000)
+
+    def seek(self, sid, ms):
+        self.calls.append(("seek", sid, ms))
+        self.positions[sid] = ms
 
     def shutdown(self):
         pass
