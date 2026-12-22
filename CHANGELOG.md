@@ -23,6 +23,14 @@ and versions follow [Semantic Versioning](https://semver.org/).
   register the link; on Windows and macOS (where it belongs to Elgato's Wave Link) drag the button
   into the window.
 
+### Fixed
+
+- **Others could stop hearing the sounds properly until PoundSad was restarted (Linux).** Failed
+  attempts to connect a channel to a recording app were counted for the whole session, and after
+  three that channel was never connected again, even if it had worked in between. The count now
+  starts over when the connection succeeds or the app closes its recording, and PoundSad keeps
+  retrying every 10 seconds.
+
 ## [0.4.0] — 2026-12-10
 
 ### Added

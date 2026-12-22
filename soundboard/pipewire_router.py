@@ -20,6 +20,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import sys
 import time
 from dataclasses import dataclass
 
@@ -74,7 +75,8 @@ _RECONCILE_DELAY_MS = 120
 _MONITOR_RESTART_MS = 2000
 _SINK_RETRY_S = 3.0
 _MAX_SINK_FAILURES = 5
-_MAX_LINK_FAILURES = 3
+_MAX_LINK_FAILURES = 3           # failures in a row before reporting and slowing down
+_LINK_RETRY_S = 10.0             # then one try per this many seconds
 _PENDING_TIMEOUT_S = 3.0
 _SINK_APPEAR_TIMEOUT_S = 10.0  # a loaded null sink whose node never shows up in pw-dump is unloaded
 _DEFAULT_RESTORE_MAX = 3         # restores of the default output when it becomes our sink...
@@ -176,7 +178,8 @@ class PipeWireRouter(QObject):
         self._owned: set[tuple[int, int]] = set()          # (out_port, in_port) pairs we manage
         self._pending_create: dict[tuple[int, int], float] = {}  # pair -> deadline
         self._pending_remove: dict[int, float] = {}          # link id -> deadline
-        self._link_failures: dict[tuple[int, int], int] = {}
+        self._link_failures: dict[tuple[int, int], int] = {}     # failures in a row
+        self._link_retry_at: dict[tuple[int, int], float] = {}   # not before this time
 
         # Published state
         self._sources: list[MicSource] = []
@@ -274,6 +277,7 @@ class PipeWireRouter(QObject):
             return
         self._target = name
         self._link_failures.clear()
+        self._link_retry_at.clear()
         if not self._shut:
             self._reconcile_timer.start(0)
 
@@ -603,6 +607,12 @@ class PipeWireRouter(QObject):
         # Adopt links that already do exactly what we want (e.g. crash leftovers).
         self._owned |= desired & existing.keys()
 
+        # Failures count only while the same link stays wanted and missing: port ids are reused, so
+        # a count kept longer would end up blocking a channel of some later recording.
+        for pair in [p for p in self._link_failures if p not in desired or p in existing]:
+            del self._link_failures[pair]
+            self._link_retry_at.pop(pair, None)
+
         # Remove links that are no longer wanted.
         for pair in list(self._owned):
             if pair in desired:
@@ -620,7 +630,7 @@ class PipeWireRouter(QObject):
         for pair in sorted(desired - existing.keys()):
             if pair in self._pending_create:
                 continue
-            if self._link_failures.get(pair, 0) >= _MAX_LINK_FAILURES:
+            if now < self._link_retry_at.get(pair, 0.0):
                 continue
             self._pending_create[pair] = now + _PENDING_TIMEOUT_S
             self._owned.add(pair)
@@ -638,6 +648,11 @@ class PipeWireRouter(QObject):
             self._pending_create.pop(pair, None)
             count = self._link_failures.get(pair, 0) + 1
             self._link_failures[pair] = count
+            # The journal keeps a trace: a missing channel is only heard by the others.
+            print(f"soundboard: pw-link {pair[0]} {pair[1]} failed ({count}): {err}", file=sys.stderr)
+            if count >= _MAX_LINK_FAILURES:
+                self._link_retry_at[pair] = time.monotonic() + _LINK_RETRY_S
+                QTimer.singleShot(int(_LINK_RETRY_S * 1000) + 50, self, self._reconcile)
             if count == _MAX_LINK_FAILURES:
                 port = self._ports.get(pair[1])
                 who = self._stream_name(port["node"]) if port else tr("an application")

@@ -273,4 +273,53 @@ finally:
     fake_sb.wait()
 
 pump(0.05)
+# --- link failures: port ids are reused by PipeWire, so old failures must not block new links
+def created(r):
+    """pw-link creations issued since the last call."""
+    out = [tuple(map(int, c[1:])) for c in r.calls if c[0] == "pw-link" and c[1] != "-d"]
+    r.calls.clear()
+    return out
+
+
+def gone(*ids):
+    return [{"id": i, "info": None} for i in ids]
+
+
+r = make_router()
+created(r)
+STREAM = [o for o in snapshot() if o["id"] in (80, 81, 82, 90, 91)]
+ok_links = [link(95, 50, 51, 80, 81), link(96, 50, 52, 80, 82)]
+blocked = None
+for n in range(5):          # the app reopens its microphone 5 times, the first try always fails
+    r._after_create((51, 81), False, "failed to link ports: Input/output error")
+    feed(r, [])
+    if (51, 81) not in created(r):
+        blocked = n
+        break
+    feed(r, ok_links)       # the second try works
+    feed(r, gone(80, 81, 82, 90, 91, 95, 96))
+    feed(r, STREAM)         # reopened with the same ids
+    created(r)
+check("failures in earlier recordings don't block a later one (same ids)", blocked is None,
+      f"blocked at recording {blocked}")
+
+r = make_router()
+created(r)
+for _ in range(3):
+    r._after_create((51, 81), False, "Input/output error")
+feed(r, [])
+check("3 failures in a row: reported once, not retried at once", len(r.errors) == 1
+      and (51, 81) not in created(r), str(r.errors))
+real_monotonic = time.monotonic
+time.monotonic = lambda: real_monotonic() + 60
+try:
+    feed(r, [])
+    check("…but retried later", (51, 81) in created(r))
+    r._after_create((51, 81), False, "Input/output error")
+    feed(r, [])
+    check("…without reporting it again", len(r.errors) == 1 and (51, 81) not in created(r),
+          str(r.errors))
+finally:
+    time.monotonic = real_monotonic
+
 sys.exit(summary())
