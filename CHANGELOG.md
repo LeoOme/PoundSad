@@ -5,6 +5,25 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- **AppImage** for Fedora Atomic, Bazzite and other immutable systems
+  (`PoundSad-<version>-x86_64.AppImage`): nothing to install, no reboot. It bundles PySide6 and
+  uses the system's Python, ffmpeg and PipeWire tools. One built from the 0.5.0 code was added to
+  the 0.5.0 release on 2026-12-23.
+
+### Changed
+
+- The documentation no longer suggests layering the `.rpm` with `rpm-ostree` on those systems.
+
+### Fixed
+
+- The Linux packages now include the license texts of the bundled Qt, PySide6 and FFmpeg libraries
+  (LGPL 3.0, GPL 3.0, LGPL 2.1), with a list of the components and their sources.
+- Linux: *Start at login* repairs its entry when PoundSad is started from a new place and the
+  program the entry names no longer exists (e.g. a moved AppImage).
+- AppImage: restarting PoundSad from the app no longer leaves the previous copy mounted.
+
 ## [0.5.0] — 2026-12-23
 
 ### Added

@@ -4,6 +4,7 @@ declare -A BUILD_IMAGE=(
     [debian]=docker.io/library/debian:13
     [fedora]=registry.fedoraproject.org/fedora:43
     [arch]=docker.io/library/archlinux:latest
+    [appimage]=registry.fedoraproject.org/fedora:43     # only packs: any distribution would do
 )
 # Clean systems each package is installed on by test.sh: "<package kind> <image>".
 TEST_MATRIX=(
@@ -13,4 +14,5 @@ TEST_MATRIX=(
     "rpm registry.fedoraproject.org/fedora:43"
     "rpm registry.fedoraproject.org/fedora:latest"
     "arch docker.io/library/archlinux:latest"
+    "appimage quay.io/fedora/fedora-kinoite:43"     # a real Atomic system, nothing added (7 GB)
 )

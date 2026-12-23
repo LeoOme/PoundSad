@@ -71,16 +71,29 @@ Tested only on KDE Plasma 6.8, Wayland, Bazzite (Fedora 45 base), PipeWire 1.6, 
 
 #### From a package
 
-There are packages for Ubuntu 24.04+, Debian 13+, Fedora 43+ (also Fedora Atomic / Bazzite) and Arch Linux. They bundle the tested PySide6, and the package manager installs everything else:
+There are packages for Ubuntu 24.04+, Debian 13+, Fedora 43+ and Arch Linux, and an [AppImage](#en-appimage) for Fedora Atomic, Bazzite and other immutable systems. The packages bundle the tested PySide6, and the package manager installs everything else:
 
 | Distribution | Command |
 |---|---|
 | Ubuntu / Debian | `sudo apt install ./poundsad_*.deb` |
 | Fedora | `sudo dnf install ./poundsad-*.rpm` |
-| Fedora Atomic / Bazzite | `rpm-ostree install ./poundsad-*.rpm`, then reboot |
+| Fedora Atomic / Bazzite | the [AppImage](#en-appimage), nothing to install |
 | Arch Linux | `sudo pacman -U poundsad-*.pkg.tar.zst` |
 
 Then start PoundSad from the application menu, or with `poundsad`. To build the packages yourself, run `packaging/build.sh` (needs podman). Details are in [packaging/README.md](packaging/README.md).
+
+<a id="en-appimage"></a>
+
+#### AppImage (Fedora Atomic, Bazzite and other immutable systems)
+
+Download `PoundSad-<version>-x86_64.AppImage`, then either:
+
+- open it with [Gear Lever](https://flathub.org/apps/it.mijorus.gearlever), which adds it to the application menu, or
+- make it executable and run it: `chmod +x PoundSad-*.AppImage && ./PoundSad-*.AppImage`.
+
+It bundles the tested PySide6 and uses the system's Python (3.11 or later), `ffmpeg`, `pactl` and PipeWire tools, which Fedora Kinoite and Bazzite already include. `soundpad://` and `wavelink://` links need the menu entry. If *Start at login* is on and you move or rename the file (Gear Lever can do it too), quit PoundSad and start it once from its new place: the login entry is updated (with 0.5.0, turn the option off and on again instead).
+
+Avoid layering the `.rpm` with `rpm-ostree`: [Bazzite's documentation](https://docs.bazzite.gg/Installing_and_Managing_Software/rpm-ostree/) calls it a last resort, because layered packages slow system updates down and can block them.
 
 <a id="en-windows-macos"></a>
 
@@ -108,13 +121,11 @@ sudo dnf install python3-pyside6 ffmpeg-free pipewire-utils pulseaudio-utils
 
 Fedora's `ffmpeg-free` is enough for common formats. For AAC/m4a and some video codecs, install the full `ffmpeg` from RPM Fusion instead.
 
-**Bazzite / Fedora Atomic (Kinoite, Aurora, …):** `ffmpeg`, `pactl` and the PipeWire tools are usually already there. The simplest way to get PySide6 without layering packages is:
+**Bazzite / Fedora Atomic (Kinoite, Aurora, …):** `ffmpeg`, `pactl` and the PipeWire tools are usually already there. Get PySide6 without layering packages:
 
 ```sh
 pip install --user PySide6
 ```
-
-Alternatively, run `rpm-ostree install python3-pyside6` and reboot.
 
 **Other distributions:** install ffmpeg, the PipeWire tools (`pw-dump`, `pw-link`) and `pactl` (often in `pulseaudio-utils` or `libpulse`) with your package manager, then:
 
@@ -310,7 +321,7 @@ soundboard/            the application package (python3 -m soundboard)
   i18n.py, locales/    translations
   ui/                  main window, views, panels, editor, theme
 tests/                 test scripts + fakes
-packaging/             .deb / .rpm / Arch packages (podman builds and tests)
+packaging/             .deb / .rpm / Arch packages and the AppImage (podman builds and tests)
 tools/                 make_screenshots.py
 data/                  app icon
 docs/                  architecture notes, screenshots
@@ -412,16 +423,29 @@ Provato solo su KDE Plasma 6.8, Wayland, Bazzite (base Fedora 45), PipeWire 1.6,
 
 #### Da un pacchetto
 
-Ci sono pacchetti per Ubuntu 24.04+, Debian 13+, Fedora 43+ (anche Fedora Atomic / Bazzite) e Arch Linux. Contengono già la versione di PySide6 provata, e il gestore pacchetti installa tutto il resto:
+Ci sono pacchetti per Ubuntu 24.04+, Debian 13+, Fedora 43+ e Arch Linux, e un'[AppImage](#it-appimage) per Fedora Atomic, Bazzite e altri sistemi immutabili. I pacchetti contengono già la versione di PySide6 provata, e il gestore pacchetti installa tutto il resto:
 
 | Distribuzione | Comando |
 |---|---|
 | Ubuntu / Debian | `sudo apt install ./poundsad_*.deb` |
 | Fedora | `sudo dnf install ./poundsad-*.rpm` |
-| Fedora Atomic / Bazzite | `rpm-ostree install ./poundsad-*.rpm`, poi riavvia |
+| Fedora Atomic / Bazzite | l'[AppImage](#it-appimage), niente da installare |
 | Arch Linux | `sudo pacman -U poundsad-*.pkg.tar.zst` |
 
 Poi avvia PoundSad dal menu delle applicazioni, oppure con `poundsad`. Per costruire i pacchetti da solo, lancia `packaging/build.sh` (serve podman). I dettagli sono in [packaging/README.md](packaging/README.md) (in inglese).
+
+<a id="it-appimage"></a>
+
+#### AppImage (Fedora Atomic, Bazzite e altri sistemi immutabili)
+
+Scarica `PoundSad-<versione>-x86_64.AppImage`, poi:
+
+- aprila con [Gear Lever](https://flathub.org/apps/it.mijorus.gearlever), che la aggiunge al menu delle applicazioni, oppure
+- rendila eseguibile e avviala: `chmod +x PoundSad-*.AppImage && ./PoundSad-*.AppImage`.
+
+Contiene la versione di PySide6 provata e usa Python (3.11 o successivo), `ffmpeg`, `pactl` e gli strumenti PipeWire del sistema, che Fedora Kinoite e Bazzite includono già. I link `soundpad://` e `wavelink://` richiedono la voce di menu. Se l'avvio all'accesso è attivo e sposti o rinomini il file (può farlo anche Gear Lever), chiudi PoundSad e avvialo una volta dalla nuova posizione: l'avvio all'accesso si aggiorna (con la 0.5.0, invece, disattiva e riattiva l'opzione).
+
+Evita di aggiungere il `.rpm` al sistema con `rpm-ostree`: la [documentazione di Bazzite](https://docs.bazzite.gg/Installing_and_Managing_Software/rpm-ostree/) lo indica come ultima risorsa, perché i pacchetti aggiunti così rallentano gli aggiornamenti di sistema e possono bloccarli.
 
 <a id="it-windows-macos"></a>
 
@@ -449,13 +473,11 @@ sudo dnf install python3-pyside6 ffmpeg-free pipewire-utils pulseaudio-utils
 
 Il pacchetto `ffmpeg-free` di Fedora basta per i formati più comuni. Per AAC/m4a e alcuni codec video installa invece l'`ffmpeg` completo di RPM Fusion.
 
-**Bazzite / Fedora Atomic (Kinoite, Aurora, …):** `ffmpeg`, `pactl` e gli strumenti PipeWire di solito ci sono già. Il modo più semplice per avere PySide6 senza aggiungere pacchetti al sistema è:
+**Bazzite / Fedora Atomic (Kinoite, Aurora, …):** `ffmpeg`, `pactl` e gli strumenti PipeWire di solito ci sono già. Per avere PySide6 senza aggiungere pacchetti al sistema:
 
 ```sh
 pip install --user PySide6
 ```
-
-In alternativa, esegui `rpm-ostree install python3-pyside6` e riavvia.
 
 **Altre distribuzioni:** installa ffmpeg, gli strumenti PipeWire (`pw-dump`, `pw-link`) e `pactl` (spesso in `pulseaudio-utils` o `libpulse`) con il gestore pacchetti, poi:
 
@@ -651,7 +673,7 @@ soundboard/            il pacchetto dell'app (python3 -m soundboard)
   i18n.py, locales/    traduzioni
   ui/                  finestra principale, viste, pannelli, editor, tema
 tests/                 script di test + oggetti finti
-packaging/             pacchetti .deb / .rpm / Arch (build e test con podman)
+packaging/             pacchetti .deb / .rpm / Arch e AppImage (build e test con podman)
 tools/                 make_screenshots.py
 data/                  icona dell'app
 docs/                  note sull'architettura, schermate

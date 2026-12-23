@@ -55,9 +55,7 @@ def project_dir() -> Path:
 def packaged_launcher() -> str | None:
     """Absolute path of the installed launcher when running from a distribution package."""
     path = os.environ.get(LAUNCHER_ENV, "")
-    if path and os.path.isabs(path) and os.path.isfile(path) and os.access(path, os.X_OK):
-        return path
-    return None
+    return path if path and _executable(path) else None
 
 
 def _escape(value: str) -> str:
@@ -96,9 +94,12 @@ def _unescape(value: str) -> str:
                   value)
 
 
-def _existing_python() -> str | None:
-    """Absolute interpreter of the current entry's ``Exec`` if it is still executable (refresh
-    keeps the interpreter the app was started with), else None."""
+def _executable(path: str) -> bool:
+    return os.path.isabs(path) and os.path.isfile(path) and os.access(path, os.X_OK)
+
+
+def _entry_program() -> str | None:
+    """The program in the current entry's ``Exec``, as written there."""
     try:
         lines = autostart_path().read_text(encoding="utf-8").splitlines()
     except (OSError, UnicodeError):
@@ -113,11 +114,15 @@ def _existing_python() -> str | None:
                 prog = re.sub(r"\\(.)", r"\1", m[1])
             else:
                 prog = value.split(" ", 1)[0]
-            prog = prog.replace("%%", "%")
-            if os.path.isabs(prog) and os.path.isfile(prog) and os.access(prog, os.X_OK):
-                return prog
-            return None
+            return prog.replace("%%", "%")
     return None
+
+
+def _existing_python() -> str | None:
+    """Absolute interpreter of the current entry's ``Exec`` if it is still executable (refresh
+    keeps the interpreter the app was started with), else None."""
+    prog = _entry_program()
+    return prog if prog and _executable(prog) else None
 
 
 def _comment_lines() -> list[str]:
@@ -305,6 +310,11 @@ def set_enabled(on: bool, python: str | None = None) -> None:
         except FileNotFoundError:
             pass
         return
+    if os.environ.get(LAUNCHER_ENV) and not packaged_launcher():
+        # An AppImage moved while it runs: the entry would point into its temporary mount.
+        from .i18n import tr
+        raise OSError(tr("PoundSad's file was moved or deleted: quit PoundSad and start it from "
+                         "its new place"))
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f".{path.name}.tmp-{os.getpid()}")
     try:
@@ -332,6 +342,19 @@ def refresh() -> bool:
             set_enabled(True)
         return True
     return False
+
+
+def repair() -> bool:
+    """Called when an installed package or AppImage starts: if start at login is enabled but the
+    program it runs is gone (the AppImage was moved or renamed), point it at this one. An entry
+    that still works, maybe of another copy of the app, is left alone. True if rewritten."""
+    if not packaged_launcher() or not is_enabled():
+        return False
+    prog = _entry_program()
+    if prog is None or not os.path.isabs(prog) or _executable(prog):
+        return False
+    set_enabled(True)
+    return True
 
 
 def _main(argv: list[str]) -> int:

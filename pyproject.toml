@@ -3,7 +3,7 @@
 
 [project]
 name = "poundsad"
-version = "0.5.0"
+version = "0.5.1"
 description = "Low-latency soundboard that plays sounds into your microphone (Linux/PipeWire; Windows and macOS experimental)"
 readme = "README.md"
 license = "MIT"

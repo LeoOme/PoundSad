@@ -2,7 +2,8 @@
 # Install each package from dist/ in a clean container of its distribution (the package manager
 # pulls the dependencies) and run packaging/smoke_test.py there as a normal user.
 #   packaging/test.sh            every entry of TEST_MATRIX (images.sh)
-#   packaging/test.sh fedora     only the entries whose image name contains "fedora"
+#   packaging/test.sh fedora     only the packages tested on an image whose name contains "fedora"
+#   packaging/test.sh appimage   only the AppImage
 set -uo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 root="$(dirname "$here")"
@@ -11,7 +12,10 @@ filter="${1:-}"
 fail=0
 for entry in "${TEST_MATRIX[@]}"; do
     kind="${entry%% *}"; image="${entry#* }"
-    [ -z "$filter" ] || [[ "$image" == *"$filter"* ]] || continue
+    if [ -n "$filter" ]; then
+        if [ "$kind" = appimage ]; then [ "$filter" = appimage ] || continue
+        else [[ "$image" == *"$filter"* ]] || continue; fi
+    fi
     case "$kind" in
         deb:*) pkg="$(ls "$root"/dist/poundsad_*."${kind#deb:}"_amd64.deb 2>/dev/null | tail -1)"
                install='export DEBIAN_FRONTEND=noninteractive; apt-get update -qq && apt-get install -y -qq "/pkg/$P" >/dev/null 2>&1' ;;
@@ -19,6 +23,10 @@ for entry in "${TEST_MATRIX[@]}"; do
                install='dnf -y -q install util-linux shadow-utils "/pkg/$P" >/dev/null 2>&1' ;;
         arch)  pkg="$(ls "$root"/dist/poundsad-*-x86_64.pkg.tar.zst 2>/dev/null | tail -1)"
                install='pacman -Syu --noconfirm -q >/dev/null 2>&1 && pacman -U --noconfirm "/pkg/$P" >/dev/null 2>&1' ;;
+        # Nothing is installed: the system must have all it needs. No FUSE in a container: the
+        # runtime extracts itself instead of mounting.
+        appimage) pkg="$(ls "$root"/dist/PoundSad-*-x86_64.AppImage 2>/dev/null | tail -1)"
+               install='export POUNDSAD_APPIMAGE="/pkg/$P" APPIMAGE_EXTRACT_AND_RUN=1' ;;
     esac
     if [ -z "$pkg" ]; then echo "=== $image: no package for $kind in dist/ (run build.sh)"; fail=1; continue; fi
     echo "=== $image  <-  $(basename "$pkg")"

@@ -1,6 +1,6 @@
 # PoundSad packages
 
-Native packages for four Linux distributions. Each one is built and tested in containers with
+Native packages for four Linux distributions, and an AppImage for immutable systems. Each one is built and tested in containers with
 podman, so nothing is installed on the build machine and no root is needed.
 
 ## Contents
@@ -21,6 +21,7 @@ podman, so nothing is installed on the build machine and no root is needed.
 | Debian 13 (trixie) and later | `poundsad_<ver>-1.debian13_amd64.deb` | Debian 13 |
 | Fedora 43 and later | `poundsad-<ver>-1.fc43.x86_64.rpm` | Fedora 43, the latest Fedora |
 | Arch Linux | `poundsad-<ver>-1-x86_64.pkg.tar.zst` | Arch Linux (rolling) |
+| Fedora Atomic, Bazzite, other immutable systems | `PoundSad-<ver>-x86_64.AppImage` | Fedora Kinoite 43, Bazzite 45 |
 
 All of them are x86_64 only.
 
@@ -30,10 +31,13 @@ All of them are x86_64 only.
 |---|---|
 | Ubuntu / Debian | `sudo apt install ./poundsad_*.deb` |
 | Fedora | `sudo dnf install ./poundsad-*.rpm` |
-| Fedora Atomic / Bazzite | `rpm-ostree install ./poundsad-*.rpm`, then reboot |
+| Fedora Atomic / Bazzite | the AppImage: open it with Gear Lever, or `chmod +x` and run it |
 | Arch Linux | `sudo pacman -U poundsad-*.pkg.tar.zst` |
 
 The package manager installs the dependencies from the distribution's repositories.
+
+Don't recommend layering the `.rpm` with `rpm-ostree` on Atomic systems: Bazzite's documentation
+calls it a last resort (slower system updates, and a dependency conflict blocks them).
 
 After installing:
 - PoundSad appears in the application menu.
@@ -50,7 +54,7 @@ Settings, sounds and shortcuts are the same as with a source install: `~/.config
 ## Building
 
 ```sh
-packaging/build.sh                  # all four packages, into dist/
+packaging/build.sh                  # the four packages and the AppImage, into dist/
 packaging/build.sh fedora arch      # some of them
 NO_STAGE=1 packaging/build.sh ...   # reuse build/stage from the previous run
 packaging/test.sh                   # install each one in clean containers and test it
@@ -67,7 +71,8 @@ The build has two steps:
    - the launchers go to `/usr/bin`;
    - the menu entry, icon, docs and licenses go to `/usr/share`.
 2. **`container-build.sh`** runs once for each distribution, inside a container of that
-   distribution, and wraps the tree as `.deb`, `.rpm` or `.pkg.tar.zst`.
+   distribution, and wraps the tree as `.deb`, `.rpm` or `.pkg.tar.zst`. For the AppImage,
+   **`appimage/build-in-container.sh`** packs the same tree instead.
 
 Images are listed in `images.sh`: the build images and the test matrix.
 
@@ -82,6 +87,13 @@ Images are listed in `images.sh`: the build images and the test matrix.
   `Exec=/usr/bin/poundsad --minimized` (no `Path=`), and a restart after a language change runs
   the launcher again.
 
+**AppImage:** the official type-2 runtime (a fixed release, checked by SHA-256; statically linked,
+so FUSE 2 is not needed) followed by a squashfs of the same tree. `appimage/AppRun` replaces the
+launcher: it runs the system's `python3` and sets `POUNDSAD_LAUNCHER` to the `.AppImage` file, so
+"Start at login" and restarts run that file. Python, `ffmpeg`, `pactl` and the PipeWire tools
+come from the system: nothing can declare them as dependencies here, so the test runs on a real
+Atomic image with nothing added. `poundsad-import` is not included.
+
 **PySide6 6.12.0** comes from the official PyPI wheels. They are abi3 wheels (one build for
 every Python ≥ 3.10) and need glibc ≥ 2.34. PySide6 is bundled because distributions ship
 different, often older, versions, and PoundSad is tested with 6.12.
@@ -94,7 +106,8 @@ the installed size to about 140 MB:
 - the Qt libraries those load, computed with `ldd`.
 
 **Licenses:** PoundSad is MIT. Qt and PySide6 are LGPLv3, bundled unmodified as shared
-libraries, with their license files in `/usr/share/licenses/poundsad/third-party/`.
+libraries. `/usr/share/licenses/poundsad/third-party/` has the license texts and a
+`THIRD_PARTY.txt` that names every bundled component and its source.
 
 ## Dependencies
 
@@ -127,6 +140,11 @@ Global shortcuts need KDE Plasma (KGlobalAccel), like the source version.
 `test.sh` takes clean containers and, for each:
 1. installs the package with the distribution's package manager;
 2. runs [`smoke_test.py`](smoke_test.py) as a normal user.
+
+For the AppImage nothing is installed. A container has no FUSE, so there the runtime extracts
+itself; to test the real mount, run it on a desktop, cut off from the session's D-Bus:
+`DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent POUNDSAD_APPIMAGE=dist/PoundSad-<ver>-x86_64.AppImage
+python3 packaging/smoke_test.py`.
 
 The smoke test checks:
 - **Files:** the installed files, and that the menu entry is valid (`desktop-file-validate`).

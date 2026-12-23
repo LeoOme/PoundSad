@@ -1,6 +1,6 @@
 """PoundSad: a soundboard that plays into your microphone (Linux PipeWire; Windows and macOS)."""
 
-__version__ = "0.5.0"
+__version__ = "0.5.1"
 
 # User-visible application name. Internal identifiers (package "soundboard", config dir
 # ~/.config/soundboard, desktop file id, KGlobalAccel component, PipeWire sink name) stay

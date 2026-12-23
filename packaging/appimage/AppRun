@@ -1,0 +1,30 @@
+#!/bin/sh
+# PoundSad's AppImage entry point: the system's Python 3, ffmpeg and PipeWire tools + the PySide6
+# bundled in the image. -s, -P: see packaging/common/poundsad. POUNDSAD_LAUNCHER: autostart and
+# restarts run the .AppImage file again (the folder it is mounted on changes at every start).
+here="$(dirname "$(readlink -f "$0")")"
+app="$here/usr/lib/poundsad"
+
+fail() {
+    echo "PoundSad: $1" >&2
+    if command -v kdialog >/dev/null 2>&1; then kdialog --title PoundSad --error "$1"
+    elif command -v zenity >/dev/null 2>&1; then zenity --error --title=PoundSad --text="$1"
+    fi
+    exit 1
+}
+
+unset PYTHONHOME    # meant for another interpreter
+python=/usr/bin/python3
+[ -x "$python" ] || python="$(command -v python3)" || fail "Python 3.11 or later is needed."
+"$python" -c 'import sys; sys.exit(sys.version_info < (3, 11))' 2>/dev/null \
+    || fail "Python 3.11 or later is needed."
+
+# APPIMAGE can also be inherited from another AppImage (a terminal, a launcher).
+POUNDSAD_LAUNCHER="$here/AppRun"
+if [ -n "${APPIMAGE:-}" ] && [ "$(readlink -f "${APPDIR:-/}")" = "$here" ]; then
+    POUNDSAD_LAUNCHER="$APPIMAGE"
+fi
+PYTHONPATH="$app:$app/vendor"      # not the inherited one: after a restart it names the old mount
+export PYTHONPATH POUNDSAD_LAUNCHER
+unset ARGV0 OWD     # set by the AppImage runtime; ARGV0 confuses zsh in the programs we start
+exec "$python" -s -P -m soundboard "$@"

@@ -50,6 +50,33 @@ PYSIDE_TOP_KEEP = {"__init__.py", "_config.py", "_git_pyside_version.py", "py.ty
                    "Qt", "__pycache__"}
 
 
+THIRD_PARTY = f"""PoundSad: third-party components of the Linux packages and the AppImage
+=====================================================================
+
+PoundSad itself: MIT License (../LICENSE).
+
+Qt, PySide6 and Shiboken6 {PYSIDE_VERSION}
+  The Qt Company Ltd. and other contributors. LGPL-3.0-only (COPYING.LGPLv3.txt, which builds
+  on COPYING.GPLv3.txt). From the official PyPI wheels, unmodified, as shared libraries that can
+  be replaced (/usr/lib/poundsad/vendor; in the AppImage, extract it with --appimage-extract).
+  Source: https://download.qt.io/official_releases/QtForPython/ and
+  https://download.qt.io/official_releases/qt/
+  Components inside Qt: https://doc.qt.io/qt-6/licenses-used-in-qt.html
+
+FFmpeg libraries used by Qt Multimedia (libav*, libsw*; from the PySide6-Addons wheel)
+  LGPL-2.1-or-later (COPYING.LGPLv2.1.txt). Source: https://ffmpeg.org/download.html
+  (see https://doc.qt.io/qt-6/qtmultimedia-attribution-ffmpeg.html)
+
+ICU libraries (libicu*; from the PySide6-Essentials wheel)
+  Unicode License v3. https://github.com/unicode-org/icu
+
+AppImage only: the AppImage type-2 runtime (start of the file)
+  MIT, with musl, libfuse (LGPL-2.1), squashfuse, zstd and zlib linked in:
+  AppImage-type2-runtime-LICENSE. Source and build script:
+  https://github.com/AppImage/type2-runtime/tree/20251108
+"""
+
+
 def version() -> str:
     text = (ROOT / "soundboard/__init__.py").read_text(encoding="utf-8")
     return re.search(r'__version__\s*=\s*"([^"]+)"', text)[1]
@@ -169,9 +196,14 @@ def install_app() -> None:
     lic = STAGE / "usr/share/licenses/poundsad"
     lic.mkdir(parents=True)
     shutil.copy(ROOT / "LICENSE", lic / "LICENSE")
-    # third-party licenses (Qt/PySide6: LGPLv3, bundled unmodified as shared libraries)
+    # third-party licenses (Qt/PySide6: LGPLv3, bundled unmodified as shared libraries). The
+    # wheels carry no license texts, so they are added here.
     third = lic / "third-party"
     third.mkdir()
+    for src in (pkg / "licenses/COPYING.LGPLv2.1.txt", pkg.parent / "desktop/licenses/COPYING.LGPLv3.txt",
+                pkg.parent / "desktop/licenses/COPYING.GPLv3.txt"):
+        shutil.copy(src, third / src.name)
+    (third / "THIRD_PARTY.txt").write_text(THIRD_PARTY, encoding="utf-8")
     for dist in VENDOR.glob("*.dist-info"):
         for f in dist.rglob("*"):
             if f.is_file() and re.search(r"LICEN[CS]E|COPYING|NOTICE", f.name, re.I):

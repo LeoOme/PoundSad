@@ -188,6 +188,9 @@ systemd-run --user --scope --quiet -- \
     gio launch "${XDG_DATA_HOME:-$HOME/.local/share}/applications/soundboard.desktop"
 ```
 
+If that entry doesn't exist, treat PoundSad as closed: an AppImage has no menu entry, or one with
+another name (Gear Lever chooses it).
+
 The scope matters. Nagare's host for Flatpak browsers runs in a `nagare-host@.service` unit, and
 when that unit ends, systemd stops every process left in it. A PoundSad started as a plain child
 of the host would be closed together with it.

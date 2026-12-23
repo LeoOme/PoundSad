@@ -49,6 +49,7 @@ os.environ.setdefault("QT_FFMPEG_ENCODING_HW_DEVICE_TYPES", ",")
 import errno  # noqa: E402
 import re  # noqa: E402
 import signal  # noqa: E402
+import stat  # noqa: E402
 import subprocess  # noqa: E402
 import sys  # noqa: E402
 import time  # noqa: E402
@@ -147,6 +148,10 @@ class Components:
             traceback.print_exc()
         self.release_instance_socket()
         argv = restart_argv()
+        from .autostart import packaged_launcher
+        if packaged_launcher() is None:     # AppImage file gone: restart from the mount, keep it
+            for fd in _appimage_pipes:
+                os.set_inheritable(fd, True)
         _ensure_importable()
         print("soundboard: restarting", flush=True)
         for stream in (sys.stdout, sys.stderr):
@@ -216,6 +221,26 @@ def restart_argv() -> list[str]:
     the app's own executable."""
     from .platform_support import app_command
     return app_command()
+
+
+_appimage_pipes: list[int] = []
+
+
+def _own_appimage_pipe() -> None:
+    """The AppImage runtime keeps the image mounted until every copy of a pipe it leaves open in
+    this process is closed. Don't pass it on: programs started by the app and restarts (exec)
+    would keep the mount, and its process, alive. Call before anything else opens a pipe."""
+    if not IS_LINUX or not os.environ.get("APPIMAGE") \
+            or os.environ.get("APPIMAGE") != os.environ.get("POUNDSAD_LAUNCHER"):
+        return
+    for name in os.listdir("/proc/self/fd"):
+        fd = int(name)
+        try:
+            if fd > 2 and stat.S_ISFIFO(os.fstat(fd).st_mode) and os.get_inheritable(fd):
+                os.set_inheritable(fd, False)
+                _appimage_pipes.append(fd)
+        except OSError:
+            continue    # the descriptor of the listing itself
 
 
 def _spawn_detached(argv: list[str]) -> None:
@@ -550,6 +575,12 @@ def launch(app: QApplication, *, uri: str | None = None, minimized: bool = False
     app.aboutToQuit.connect(parts.shutdown)
     # Windows logout / shutdown: the process may be ended without aboutToQuit; save now.
     app.commitDataRequest.connect(lambda *_: parts.library.flush())
+    if IS_LINUX:
+        from . import autostart
+        try:
+            autostart.repair()
+        except OSError as exc:
+            print(f"soundboard: cannot repair start at login: {exc}", file=sys.stderr)
     parts.tray.start(minimized)
     if IS_MACOS:
         _reopen_on_activate(app, parts)
@@ -723,6 +754,7 @@ def _quit_running_instance() -> int:
 def main() -> int:
     if "--quit" in sys.argv[1:]:
         return _quit_running_instance()
+    _own_appimage_pipe()
     smoke = _smoke_test_setup()
     if IS_WINDOWS:
         _set_windows_app_id()
